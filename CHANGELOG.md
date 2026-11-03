@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.0.0+009 — 2026-11-03
+
+A major version: the board now runs Svalboard QMK, which is not Vial, and the program speaks
+only its protocol. A board still on Vial firmware needs 1.0.1+007.
 
 ### Svalboard QMK firmware
 
@@ -195,6 +198,9 @@ ABORT without the chord — and in full against a simulated board.
   was read as left scroll mode (channel 0, id 1).
 - The Svalboard page could be wider than the window: each key's row used its whole description as
   an unwrapped title. The title is the key's short name now, with the description wrapped below.
+- **The picker's key-type and layout boxes were too narrow to read.** They gave way to the search
+  box and showed only the first few letters. The key-type box now fits its longest entry, the
+  layout box shows two dozen letters, and both lists open as wide as their longest entry.
 
 ### Diagnostics
 
