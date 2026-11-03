@@ -141,9 +141,17 @@ def test_text_preview_prefers_typed_text() -> None:
 
 def test_tap_dance_round_trips() -> None:
     entry = TapDance(on_tap=0x0004, on_hold=0x00E0, on_double_tap=0x0005,
-                     on_tap_hold=0x0006, tapping_term=200)
+                     on_tap_hold=0x0006, tapping_term=200, enabled=True)
     assert TapDance.unpack(entry.pack()) == entry
     assert len(entry.pack()) == 10
+
+
+def test_a_tap_dance_is_enabled_exactly_when_it_does_something() -> None:
+    """Bit 15 of the term is the enable bit, and writing derives it."""
+    used = TapDance(on_tap=0x0004, tapping_term=200)
+    assert TapDance.unpack(used.pack()).enabled
+    assert TapDance.unpack(used.pack()).tapping_term == 200
+    assert not TapDance.unpack(TapDance(tapping_term=200).pack()).enabled
 
 
 def test_an_empty_tap_dance_is_recognised() -> None:
@@ -154,8 +162,9 @@ def test_an_empty_tap_dance_is_recognised() -> None:
 
 
 def test_combo_round_trips() -> None:
-    entry = Combo(keys=(0x0004, 0x0005, 0, 0), output=0x0006)
+    entry = Combo(keys=(0x0004, 0x0005, 0, 0), output=0x0006, term=40, enabled=True)
     assert Combo.unpack(entry.pack()) == entry
+    assert len(entry.pack()) == 12
     assert entry.trigger_count == 2
     assert not entry.is_empty
     assert Combo().is_empty
@@ -163,11 +172,25 @@ def test_combo_round_trips() -> None:
 
 def test_key_override_round_trips() -> None:
     entry = KeyOverride(
-        trigger=0x7701, replacement=0x7700, layers=0xFFFF,
+        trigger=0x7701, replacement=0x7700, layers=0xFFFF0001,
         trigger_mods=0x22, negative_mod_mask=0, suppressed_mods=0, options=0x07,
     )
     assert KeyOverride.unpack(entry.pack()) == entry
-    assert len(entry.pack()) == 10
+    # The layer mask is 32 bits wide now, so the entry is twelve bytes.
+    assert len(entry.pack()) == 12
+
+
+def test_alt_repeat_and_leader_entries_round_trip() -> None:
+    from svalboard.protocol.dynamic import AltRepeatKey, Leader
+
+    alt = AltRepeatKey(keycode=0x0004, alt_keycode=0x0005, allowed_mods=0x02,
+                       options=0x01, enabled=True)
+    assert AltRepeatKey.unpack(alt.pack()) == alt
+    assert alt.pack()[-1] == 0x09  # option bit 0 plus the enable bit, bit 3
+    leader = Leader(sequence=(0x0004, 0x0005, 0, 0, 0), output=0x0006, enabled=True)
+    assert Leader.unpack(leader.pack()) == leader
+    assert len(leader.pack()) == 14
+    assert leader.keys == (0x0004, 0x0005)
 
 
 def test_key_override_enabled_lives_in_the_top_bit() -> None:

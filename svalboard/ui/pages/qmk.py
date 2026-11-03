@@ -99,7 +99,13 @@ class QmkSettingsPage(QWidget):
         supported = field.qsid in changes.supported
 
         title = field.title
-        description = "" if supported else "not built into this firmware"
+        if not supported:
+            description = "not built into this firmware"
+        elif field.is_boolean:
+            description = field.description
+        else:
+            limits = f"{field.minimum}–{field.maximum}"
+            description = f"{field.description} Range {limits}." if field.description else f"Range {limits}."
         row = Row(title, self._theme, level=2, description=description)
 
         if not supported:

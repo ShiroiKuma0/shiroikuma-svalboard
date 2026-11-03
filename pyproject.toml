@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shiroikuma-svalboard"
-version = "1.0.1"
+version = "2.0.0"
 description = "Native GNU/Linux configurator for the Svalboard keyboard"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -34,6 +34,9 @@ shiroikuma-svalboard = "svalboard.app:main"
 
 [tool.setuptools.packages.find]
 include = ["svalboard*"]
+
+[tool.setuptools.package-data]
+"svalboard.docs" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

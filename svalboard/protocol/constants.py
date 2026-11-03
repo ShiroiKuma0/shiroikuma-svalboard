@@ -1,51 +1,59 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 白い熊
 #
-# The command identifiers and wire layouts below are the VIA and Vial protocols as
-# implemented by vial-qmk (GPL-2.0-or-later) and as read by vial-gui
-# (GPL-2.0-or-later, https://github.com/vial-kb/vial-gui). They are interface facts.
-"""Command identifiers and wire layouts for VIA, Vial and the Svalboard extension.
+# The VIA command identifiers are QMK's (quantum/via.h, GPL-2.0-or-later). The Svalboard
+# command identifiers and layouts are Svalboard QMK's (modules/svalboard/core/sval.h and
+# keyboards/svalboard/svalboard.c of github.com/svalboard/qmk, GPL-2.0-or-later). They
+# are interface facts.
+"""Command identifiers and wire layouts for VIA and the Svalboard protocol.
 
-Three things about this protocol repeatedly catch people out, so they are stated here
-rather than rediscovered at each call site:
+Every request travels inside the client-ID wrapper (:mod:`svalboard.hid.client`), with
+``FE`` for VIA and ``DF`` for Svalboard commands. Things that repeatedly catch people
+out, stated once here:
 
-* **Endianness is inconsistent.** Keycodes and buffer offsets are big-endian; the
-  keyboard ID, the definition size and every QMK-settings value are little-endian.
-* **Buffer transfers chunk at 28 bytes, not 32.** Four bytes of each reply are the
-  echoed command, offset and length.
-* **Unknown commands are echoed back unchanged.** That is not a quirk to work around —
-  it is the documented way to probe for the Svalboard extension.
+* **Endianness is inconsistent.** VIA keycodes and VIA buffer offsets are big-endian;
+  every Svalboard field — indices, table entries, the definition size, macro offsets —
+  is little-endian.
+* **Chunk sizes follow the report, not a constant.** A 64-byte report leaves 58 bytes
+  for the inner request; a VIA buffer transfer spends 4 of them on its header, and the
+  definition is served 22 bytes at a time whatever the report.
+* **Unwrapped Svalboard commands are ignored**, not echoed. A request that gets no
+  answer at all was probably sent without the wrapper.
 """
 
 from __future__ import annotations
 
 from enum import IntEnum
 
-#: Bytes of payload in a buffer-transfer reply, after the 4-byte echoed header.
-BUFFER_CHUNK = 28
+#: Bytes the firmware returns per definition chunk, whatever the report size.
+DEFINITION_CHUNK = 22
 
-#: Bytes per block of the compressed keyboard definition.
-DEFINITION_BLOCK = 32
+#: Header bytes in a VIA buffer transfer: command, offset (2), length.
+VIA_BUFFER_HEADER = 4
+
+#: Header bytes in a Svalboard macro-buffer transfer: command, offset (4), length.
+SVAL_MACRO_HEADER = 6
 
 
 class Via(IntEnum):
-    """VIA commands, sent as byte 0."""
+    """VIA commands, the first byte of a ``FE`` request."""
 
     GET_PROTOCOL_VERSION = 0x01
     GET_KEYBOARD_VALUE = 0x02
     SET_KEYBOARD_VALUE = 0x03
     GET_KEYCODE = 0x04
     SET_KEYCODE = 0x05
-    LIGHTING_SET_VALUE = 0x07
-    LIGHTING_GET_VALUE = 0x08
-    LIGHTING_SAVE = 0x09
+    CUSTOM_SET_VALUE = 0x07
+    CUSTOM_GET_VALUE = 0x08
+    CUSTOM_SAVE = 0x09
     MACRO_GET_COUNT = 0x0C
     MACRO_GET_BUFFER_SIZE = 0x0D
     MACRO_GET_BUFFER = 0x0E
     MACRO_SET_BUFFER = 0x0F
     GET_LAYER_COUNT = 0x11
     KEYMAP_GET_BUFFER = 0x12
-    VIAL_PREFIX = 0xFE
+    KEYMAP_SET_BUFFER = 0x13
+    UNHANDLED = 0xFF
 
 
 class ViaValue(IntEnum):
@@ -55,29 +63,39 @@ class ViaValue(IntEnum):
     SWITCH_MATRIX_STATE = 0x03
 
 
-class Vial(IntEnum):
-    """Vial commands, sent as byte 1 behind the ``0xFE`` prefix."""
+#: The VIA custom-value channel the Svalboard's own settings live on.
+CUSTOM_CHANNEL = 0x00
 
-    GET_KEYBOARD_ID = 0x00
-    GET_SIZE = 0x01
-    GET_DEFINITION = 0x02
-    GET_ENCODER = 0x03
-    SET_ENCODER = 0x04
-    GET_UNLOCK_STATUS = 0x05
-    UNLOCK_START = 0x06
-    UNLOCK_POLL = 0x07
-    LOCK = 0x08
-    QMK_SETTINGS_QUERY = 0x09
-    QMK_SETTINGS_GET = 0x0A
-    QMK_SETTINGS_SET = 0x0B
-    QMK_SETTINGS_RESET = 0x0C
-    DYNAMIC_ENTRY_OP = 0x0D
+#: QMK's RGB-light channel and its brightness value: the layer lights' brightness,
+#: one byte, shared by every layer.
+RGBLIGHT_CHANNEL = 0x02
+RGBLIGHT_BRIGHTNESS = 0x01
+
+#: The board-identity channel (keyboards/svalboard/identity.c): the board's name, kept
+#: in flash apart from the settings so firmware updates keep it, and a restart.
+IDENTITY_CHANNEL = 0x49
+IDENTITY_INFO, IDENTITY_NAME, IDENTITY_COMMIT, IDENTITY_REBOOT = 0, 1, 2, 3
+
+#: The in-firmware updater's channel; only its read-only INFO is used here, for the
+#: firmware version of the half plugged in.
+UPDATE_CHANNEL = 0x55
+UPDATE_INFO = 0x00
+UPDATE_THIS_HAND = 0xFF
+
+#: GET_INFO feature bit: LAYER_STATE_GET also reports the default-layer mask.
+FEATURE_DEFAULT_LAYER_STATE = 0x40
+#: GET_INFO second feature byte, bit 0: DEFAULT_LAYER_SET exists.
+FEATURE2_DEFAULT_LAYER_SET = 0x01
+
+#: VIA custom value of layer 0's colour; layer ``n`` is this plus ``n``. Two bytes,
+#: hue then saturation — the brightness is not stored per layer.
+LAYER_COLOUR_VALUE = 32
 
 
-class Dynamic(IntEnum):
-    """Sub-commands of :attr:`Vial.DYNAMIC_ENTRY_OP`, sent as byte 2."""
+class Sval(IntEnum):
+    """Svalboard commands, the first byte of a ``DF`` request."""
 
-    GET_NUMBER_OF_ENTRIES = 0x00
+    GET_INFO = 0x00
     TAP_DANCE_GET = 0x01
     TAP_DANCE_SET = 0x02
     COMBO_GET = 0x03
@@ -86,39 +104,67 @@ class Dynamic(IntEnum):
     KEY_OVERRIDE_SET = 0x06
     ALT_REPEAT_KEY_GET = 0x07
     ALT_REPEAT_KEY_SET = 0x08
+    ONE_SHOT_GET = 0x09
+    ONE_SHOT_SET = 0x0A
+    SAVE = 0x0B
+    RESET = 0x0C
+    DEFINITION_SIZE = 0x0D
+    DEFINITION_CHUNK = 0x0E
+    QMK_SETTINGS_QUERY = 0x10
+    QMK_SETTINGS_GET = 0x11
+    QMK_SETTINGS_SET = 0x12
+    QMK_SETTINGS_RESET = 0x13
+    LEADER_GET = 0x14
+    LEADER_SET = 0x15
+    LAYER_STATE_GET = 0x16
+    LAYER_STATE_SET = 0x17
+    FRAGMENT_GET_HARDWARE = 0x18
+    FRAGMENT_GET_SELECTIONS = 0x19
+    FRAGMENT_SET_SELECTIONS = 0x1A
+    LABEL_GET = 0x1B
+    LABEL_SET = 0x1C
+    LABEL_CLEAR = 0x1D
+    MACRO_BUFFER_SIZE = 0x1E
+    MACRO_BUFFER_GET = 0x1F
+    MACRO_BUFFER_SET = 0x20
+    TABLE_SCAN = 0x21
+    STORAGE_RESET_CLEAR = 0x2A
+    DEFAULT_LAYER_SET = 0x2B
+    POINTING_HARDWARE = 0x2C
+    POINTING_MOTION = 0x2D
+    POINTING_CONTACTS = 0x2F
+    SIDE = 0x33
+    MAIN_BOARD = 0x38
+    TYPING_PAUSE = 0x3C
+    FLICKER_LATCH = 0x3D
+    DEBUG_CONSOLE = 0x3E
+    ERROR = 0xFF
 
 
-class Sval(IntEnum):
-    """The Svalboard extension, sent as byte 1 behind the ``0xEE`` prefix.
+class Table(IntEnum):
+    """Table numbers for :attr:`Sval.TABLE_SCAN`."""
 
-    Four commands is the whole of it. In particular the pointing-device settings —
-    DPI, scroll mode, auto-mouse, the Manna-Harbour timer — are *not* here: they live
-    in the firmware's persisted struct but are reachable only by pressing ``SV_*``
-    keycodes. Their current values can be read back by triggering ``SV_OUTPUT_STATUS``
-    and parsing the QMK console, which is what :mod:`svalboard.hid.console` is for.
-    """
-
-    PREFIX = 0xEE
-    GET_PROTOCOL_VERSION = 0x01
-    GET_FIRMWARE_VERSION = 0x02
-    LAYER_COLOR_GET = 0x10
-    LAYER_COLOR_SET = 0x11
+    TAP_DANCE = 0
+    COMBO = 1
+    KEY_OVERRIDE = 2
+    ALT_REPEAT_KEY = 3
+    LEADER = 4
 
 
-#: Byte 0 of a reply to :attr:`Sval.GET_PROTOCOL_VERSION` on a Svalboard. A board that
-#: does not implement the extension echoes the request back instead, so this is the
-#: identity check.
-SVAL_MAGIC = b"sval"
+class Label(IntEnum):
+    """Label types for the label commands."""
 
-#: Protocol versions this implementation understands. ``-1`` stands for a board that
-#: predates version reporting.
-SUPPORTED_VIA_PROTOCOL = (-1, 9)
-SUPPORTED_VIAL_PROTOCOL = (-1, 0, 1, 2, 3, 4, 5, 6)
+    LAYER = 0
+    TAP_DANCE = 1
+    MACRO = 2
+    COMBO = 3
 
-#: Vial protocol versions at which each feature appeared.
-VIAL_PROTOCOL_ADVANCED_MACROS = 2
-VIAL_PROTOCOL_MATRIX_TESTER = 3
-VIAL_PROTOCOL_DYNAMIC = 4
-VIAL_PROTOCOL_QMK_SETTINGS = 4
-VIAL_PROTOCOL_EXT_MACROS = 5
-VIAL_PROTOCOL_KEY_OVERRIDE = 5
+
+#: Bytes in one stored label, UTF-8, null-padded.
+LABEL_SIZE = 16
+
+#: A fragment selection or detection byte that means "none".
+FRAGMENT_NONE = 0xFF
+
+#: The Svalboard protocol version this program was written against.
+SUPPORTED_SVAL_PROTOCOL = (3,)

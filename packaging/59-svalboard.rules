@@ -10,11 +10,16 @@
 # without systemd-logind.
 #
 # ATTRS{} walks up to the USB device node, where the serial lives — so this necessarily
-# matches all four of the keyboard's hidraw interfaces, including the boot-keyboard one.
-# That is inherent to matching this way; the configurator only ever opens raw HID.
+# matches all of the keyboard's hidraw interfaces, including the boot-keyboard one.
+# That is inherent to matching this way; the configurator only ever opens raw HID and
+# the QMK console.
+#
+# Svalboard QMK's serial is "sval:" and the board's own 16 hex digits. The rule matches
+# the prefix, so every Svalboard is covered without listing serials. (Firmware before
+# Svalboard QMK served "vial:f64c2b3c", which this rule no longer matches.)
 #
 # Install:  sudo install -m 0644 59-svalboard.rules /etc/udev/rules.d/
 #           sudo udevadm control --reload-rules && sudo udevadm trigger
 #           (replugging the keyboard is more reliable than trigger alone)
 
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4044", ATTRS{serial}=="*vial:f64c2b3c*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4044", ATTRS{serial}=="sval:*", MODE="0660", GROUP="plugdev", TAG+="uaccess"

@@ -79,7 +79,7 @@ def test_round_trip_through_a_file(tmp_path, backup: Backup, keycodes: KeycodeSe
 
 
 def test_unmodelled_sections_survive_a_round_trip(tmp_path, keycodes: KeycodeSet) -> None:
-    """Macros and the rest arrive later; re-saving must not discard them."""
+    """Re-saving a web-configurator file keeps every section it had."""
     original = {
         "kbid": "12345",
         "layers": 1,
@@ -98,6 +98,9 @@ def test_unmodelled_sections_survive_a_round_trip(tmp_path, keycodes: KeycodeSet
     save_kbi(again, loaded)
     rewritten = json.loads(again.read_text(encoding="utf-8"))
 
+    # The web configurator's macro objects are understood now, not just carried:
+    # they load as macros and are written back in the same shape.
+    assert loaded.macros == [[["text", "hello"]]]
     assert rewritten["macros"] == original["macros"]
     assert rewritten["combos"] == original["combos"]
     assert rewritten["settings"] == original["settings"]
@@ -232,3 +235,94 @@ def test_macro_notes_round_trip(keycodes: KeycodeSet) -> None:
     from svalboard.model.files import from_kbi
 
     assert from_kbi(json.loads(json.dumps(payload))).macro_notes == original.macro_notes
+
+
+def test_every_new_section_round_trips(tmp_path, keycodes: KeycodeSet) -> None:
+    from svalboard.protocol.dynamic import AltRepeatKey, Leader
+    from svalboard.protocol.macros import Action, Macro
+
+    original = build_backup(
+        keyboard_id=7,
+        layers=1,
+        rows=1,
+        cols=2,
+        codes=[4, 5],
+        keycodes=keycodes,
+        macros=[Macro([Action("text", text="hi")]), Macro([])],
+        alt_repeat_keys=[AltRepeatKey(keycode=4, alt_keycode=5, allowed_mods=2, options=1),
+                         AltRepeatKey()],
+        leaders=[Leader(sequence=(4, 5, 0, 0, 0), output=6)],
+        qmk_settings={7: 180, 2: 50},
+        board_settings={"id_left_dpi": 3, "id_layer0_color": [85, 255]},
+        macro_names={0: "greeting"},
+        layer_names={0: "base"},
+    )
+    path = tmp_path / "all.kbi"
+    save_kbi(path, original)
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["macros"] == [{"mid": 0, "actions": [["text", "hi"]]},
+                                 {"mid": 1, "actions": []}]
+    assert written["settings"] == {"2": 50, "7": 180}
+    assert written["cosmetic"]["macros"] == {"0": "greeting"}
+
+    again = load(path)
+    assert again.macros == original.macros
+    assert again.qmk_settings == {7: 180, 2: 50}
+    assert again.board_settings == {"id_left_dpi": 3, "id_layer0_color": [85, 255]}
+    assert again.macro_names == {0: "greeting"}
+    assert again.alt_repeat_objects(keycodes)[0] == AltRepeatKey(
+        keycode=4, alt_keycode=5, allowed_mods=2, options=1
+    )
+    assert again.leader_objects(keycodes)[0].keys == (4, 5)
+    assert again.leader_objects(keycodes)[0].output == 6
+    summary = again.describe()
+    assert "1 macros" in summary
+    assert "1 alternate-repeat keys" in summary
+    assert "1 leader sequences" in summary
+    assert "1 macro names" in summary
+
+
+def test_web_configurator_files_count_only_used_slots(tmp_path) -> None:
+    """Every tap dance carries an index and a term; neither makes it used."""
+    original = {
+        "kbid": "1",
+        "layers": 1, "rows": 1, "cols": 1, "keymap": [["KC_A"]],
+        "tapdances": [{"tdid": i, "tap": "KC_NO", "hold": "KC_NO", "doubletap": "KC_NO",
+                       "taphold": "KC_NO", "tapms": 200} for i in range(50)],
+        "combos": [["KC_NO"] * 5 for _ in range(50)],
+        "macros": [{"mid": 3, "actions": [["tap", "KC_A"]]}, {"mid": 0, "actions": []}],
+    }
+    path = tmp_path / "web.kbi"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    loaded = load(path)
+    assert loaded.describe() == "1 layers × 1 positions, 1 macros"
+    # A macro object is placed by its own index, not by its position in the list.
+    assert loaded.macros[3] == [["tap", "KC_A"]]
+    assert loaded.macros[0] == []
+
+
+def test_positional_custom_keys_are_read_through_the_files_own_list(tmp_path) -> None:
+    """USER09 meant the Achordion toggle on the firmware that wrote the file; on a
+    board that has moved Axis Scroll Lock into slot 9 it must not become that."""
+    from svalboard.protocol.keycodes import KeycodeSet
+
+    original = {
+        "kbid": "1", "layers": 1, "rows": 1, "cols": 2,
+        "keymap": [["USER09", "USER00"]],
+        "custom_keycodes": [{"name": "SV_LEFT_DPI_INC"}] + [{"name": f"X{i}"} for i in range(1, 9)]
+        + [{"name": "SV_TOGGLE_ACHORDION"}],
+        "key_overrides": [{"koid": 0, "trigger": "KC_NO", "replacement": "KC_NO",
+                           "layers": 65535, "options": 7}],
+    }
+    path = tmp_path / "old.kbi"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    loaded = load(path)
+    assert loaded.keymap == [["SV_TOGGLE_ACHORDION", "SV_LEFT_DPI_INC"]]
+
+    board = KeycodeSet(custom_keycodes=[{"name": "SV_LEFT_DPI_INC"}] + [
+        {"name": f"X{i}"} for i in range(1, 9)] + [{"name": "SV_AXIS_SCROLL_LOCK"}])
+    assert loaded.codes(board) == [0x0000, 0x7E40]
+    assert loaded.unknown_names(board) == ["SV_TOGGLE_ACHORDION"]
+    # An empty override slot is empty, however the writer filled its other fields.
+    assert loaded.key_override_objects(board)[0].is_empty
+    assert loaded.key_override_objects(board)[0].layers == 0

@@ -94,7 +94,7 @@ Section: utils
 Priority: optional
 Architecture: $architecture
 Depends: python3 (>= 3.12), python3-pyqt6, udev
-Recommends: python3-pyqt6.qtsvg
+Recommends: python3-pyqt6.qtsvg, qt6-image-formats-plugins
 Installed-Size: $installed_size
 Maintainer: 白い熊 <ShiroiKuma@sumo.do>
 Homepage: https://github.com/ShiroiKuma0/shiroikuma-svalboard

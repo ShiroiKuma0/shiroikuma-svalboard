@@ -1,0 +1,25 @@
+{
+  "site": {
+    "title": "Svalboard docs",
+    "base": "https://docs.svalboard.com/",
+    "sitemap": "sitemap-index.xml"
+  },
+  "github": [
+    {
+      "group": "Svalboard QMK (GitHub)",
+      "repo": "svalboard/qmk",
+      "ref": "svalboard",
+      "paths": [
+        "keyboards/svalboard/readme.md",
+        "keyboards/svalboard/docs/",
+        "modules/svalboard/core/docs/"
+      ]
+    },
+    {
+      "group": "Open trackball (GitHub)",
+      "repo": "svalboard/svalboard-open-trackball",
+      "ref": "",
+      "paths": ["README.md"]
+    }
+  ]
+}

@@ -19,6 +19,8 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from . import descriptions
+from .extra import EXTRA, NEW_CATEGORIES, RELABEL, SVALBOARD_NOTES
 from .table import ALIASES, CATEGORIES, KEYCODES, LABELS, MASKED, TOOLTIPS
 
 KIND_BASIC = "basic"
@@ -46,6 +48,9 @@ LAYER_OPERATIONS = (
     ("TG", "QK_TOGGLE_LAYER", "Toggle layer {n} on or off."),
     ("OSL", "QK_ONE_SHOT_LAYER", "Activate layer {n} for one key press."),
     ("TT", "QK_LAYER_TAP_TOGGLE", "Tap to toggle layer {n}, hold for momentary."),
+    ("PDF", "QK_PERSISTENT_DEF_LAYER",
+     "Make layer {n} the default and save it, so it is still the default after the "
+     "keyboard loses power."),
 )
 
 #: The four modifier bits a basic keycode can wear, in the order they are offered.
@@ -69,6 +74,36 @@ MODIFIER_MASK = 0x1F00
 #: Modified basic keycodes occupy 0x0000–0x1FFF and mod-taps 0x2000–0x3FFF; from
 #: 0x4000 up the same bits mean a layer, so modifiers cannot be added there.
 MODIFIABLE_LIMIT = 0x4000
+
+#: Where Svalboard QMK puts the keyboard's own custom keycodes: QMK's ``QK_USER`` range.
+#: Vial put them at ``QK_KB`` (0x7E00) instead, which is why the generated table's
+#: ``USER00``–``USER63`` are moved here at construction.
+CUSTOM_BASE = 0x7E40
+CUSTOM_LIMIT = 0x7FFF
+CUSTOM_POSITIONAL = 64
+
+#: QMK's own macro keycodes stop after 128. Svalboard QMK puts macros 128–255 in the
+#: unassigned block just below them.
+MACRO_LOW_COUNT = 128
+MACRO_HIGH_BASE = 0x7680
+
+
+def macro_code(index: int) -> int:
+    """The keycode that runs macro ``index``."""
+    if index < MACRO_LOW_COUNT:
+        return KEYCODES["QK_MACRO"] + index
+    return MACRO_HIGH_BASE + index - MACRO_LOW_COUNT
+
+
+def macro_index(code: int) -> int | None:
+    """Which macro a keycode runs, or ``None`` when it runs none."""
+    low = KEYCODES["QK_MACRO"]
+    if low <= code < low + MACRO_LOW_COUNT:
+        return code - low
+    if MACRO_HIGH_BASE <= code < MACRO_HIGH_BASE + 0x80:
+        return code - MACRO_HIGH_BASE + MACRO_LOW_COUNT
+    return None
+
 
 _HEX = re.compile(r"^(?:0x)?([0-9a-fA-F]{1,4})$")
 _TEMPLATE_CALL = re.compile(r"^([A-Za-z0-9_]+)\((.*)\)$")
@@ -176,10 +211,22 @@ class KeycodeSet:
         for alias, canonical in ALIASES.items():
             self._by_name.setdefault(alias, KEYCODES[canonical])
 
+        # The plain keys the table leaves bare — letters, digits, punctuation,
+        # modifiers — get a sentence of their own.
+        for name, text in descriptions.BASIC.items():
+            if self._tooltips.get(name, name) == name:
+                self._tooltips[name] = text
+
+        self._move_positional_custom()
+        self._add_extra()
         self._add_layers()
         self._add_macros()
         self._add_tap_dances()
         self._add_custom(custom_keycodes)
+        #: Every label as built, before any keyboard layout relabels the keys. A
+        #: layout change starts again from these, not from the static table, or the
+        #: labels added here — steno, Leader, the board's own keys — would be lost.
+        self._base_labels = dict(self._labels)
 
     # -- runtime families --------------------------------------------------------
 
@@ -199,16 +246,38 @@ class KeycodeSet:
                     f"{prefix}({layer})",
                     base + layer,
                     f"{prefix}\n{layer}",
-                    tooltip.format(n=layer),
+                    descriptions.LAYER_TEXT.get(prefix, tooltip).format(n=layer),
                 )
 
+    def _add_extra(self) -> None:
+        """Keycodes Svalboard QMK has that the generated table leaves unnamed."""
+        for name, code, label, tooltip, _category, other_names in EXTRA:
+            self._register(name, code, label, tooltip)
+            for other in other_names:
+                self._by_name.setdefault(other, code)
+        for name, label, tooltip, _category in RELABEL:
+            if name in self._by_name:
+                self._labels[name] = label
+                self._tooltips[name] = tooltip
+
+    def _move_positional_custom(self) -> None:
+        """Put ``USER00``… where Svalboard QMK numbers them, at ``QK_USER``."""
+        for index in range(CUSTOM_POSITIONAL):
+            name = f"USER{index:02d}"
+            old = self._by_name.get(name)
+            if old is not None and self._by_code.get(old) == name:
+                del self._by_code[old]
+            code = CUSTOM_BASE + index
+            self._by_name[name] = code
+            self._by_code.setdefault(code, name)
+
     def _add_macros(self) -> None:
-        base = KEYCODES.get("QK_MACRO")
-        if base is None:
+        if "QK_MACRO" not in KEYCODES:
             return
         for index in range(self.macros):
             self._register(
-                f"M{index}", base + index, f"M{index}", f"Run macro {index}."
+                f"M{index}", macro_code(index), f"M{index}",
+                descriptions.MACRO_TEXT.format(n=index),
             )
 
     def _add_tap_dances(self) -> None:
@@ -220,17 +289,17 @@ class KeycodeSet:
                 f"TD({index})",
                 base + index,
                 f"TD\n{index}",
-                f"Run tap dance {index}.",
+                descriptions.TAP_DANCE_TEXT.format(n=index),
             )
 
     def _add_custom(self, custom_keycodes: Sequence[dict]) -> None:
-        base = KEYCODES.get("QK_KB")
-        if base is None:
-            return
+        base = CUSTOM_BASE
         for index, entry in enumerate(custom_keycodes):
             name = str(entry.get("name") or f"USER{index:02d}")
             label = str(entry.get("shortName") or name)
             tooltip = str(entry.get("title") or name)
+            if name in SVALBOARD_NOTES:
+                tooltip = f"{tooltip.rstrip('.')}. {SVALBOARD_NOTES[name]}"
             code = base + index
             self._register(name, code, label, tooltip)
             # The positional spelling stays valid, so files written against USER07
@@ -247,7 +316,7 @@ class KeycodeSet:
         keyboard is unaffected, and searching by name still works, because the layout
         is a fact about the computer rather than about the keyboard.
         """
-        self._labels = dict(LABELS)
+        self._labels = dict(self._base_labels)
         self._layout_glyphs = dict(glyphs or {})
         if not glyphs:
             return
@@ -320,15 +389,15 @@ class KeycodeSet:
         name = self.name(code)
         if name.startswith("0x"):
             return KIND_UNKNOWN
-        if self.macros and KEYCODES["QK_MACRO"] <= code < KEYCODES["QK_MACRO"] + self.macros:
+        macro = macro_index(code)
+        if self.macros and macro is not None and macro < self.macros:
             return KIND_MACRO
         base = KEYCODES.get("QK_TAP_DANCE", 0)
         if self.tap_dances and base <= code < base + self.tap_dances:
             return KIND_TAP_DANCE
         if any(name.startswith(f"{prefix}(") for prefix, _, _ in LAYER_OPERATIONS):
             return KIND_LAYER
-        kb = KEYCODES.get("QK_KB", 0)
-        if kb <= code <= kb + 0xFF and name != f"0x{code:04X}":
+        if CUSTOM_BASE <= code <= CUSTOM_LIMIT and name != f"0x{code:04X}":
             return KIND_CUSTOM
         if (code & 0xFF00) in MASKED:
             return KIND_MASKED
@@ -355,7 +424,6 @@ class KeycodeSet:
         if name.startswith("0x") and (mask := modifier_mask(code)):
             inner_name = self._by_code.get(code & 0x00FF)
             if inner_name is not None:
-                held = modifier_label(mask)
                 return KeycodeInfo(
                     code=code,
                     name=name,
@@ -363,8 +431,9 @@ class KeycodeSet:
                         inner_name, inner_name.removeprefix("KC_")
                     ),
                     tooltip=(
-                        f"{held} held down together with {inner_name}. Vial has no "
-                        f"name for this combination, so it is stored as {name}."
+                        self._composed_text(code, inner_name)
+                        + f" Vial has no name for this combination, so it is "
+                        f"stored as {name}."
                     ),
                     kind=KIND_MASKED,
                 )
@@ -377,13 +446,57 @@ class KeycodeSet:
                 label = self._labels.get(inner_name, inner_name.removeprefix("KC_"))
             else:
                 label = name.removeprefix("KC_")
+        tooltip = self._tooltips.get(name)
+        if descriptions.QK_ONE_SHOT_MOD <= code <= descriptions.QK_ONE_SHOT_MOD_MAX:
+            tooltip = descriptions.one_shot_mod(code)
+        elif tooltip is None and (code & 0xFF00) in MASKED:
+            inner_name = self._by_code.get(code & 0x00FF)
+            if inner_name is not None:
+                tooltip = self._composed_text(code, inner_name)
         return KeycodeInfo(
             code=code,
             name=name,
             label=label,
-            tooltip=self._tooltips.get(name, name),
+            tooltip=tooltip or name,
             kind=self.kind(code),
         )
+
+    def _friendly(self, name: str) -> str:
+        """How a basic key is called in a sentence: its label, else its name. A
+        two-line label (``!`` over ``1``) is the key's shifted and plain symbol; the
+        plain one is what the key sends."""
+        label = self._labels.get(name, "").strip()
+        if "\n" in label:
+            label = label.split("\n")[-1].strip()
+        return label or name.removeprefix("KC_")
+
+    def _composed_text(self, code: int, inner_name: str) -> str:
+        """A modified key, a mod-tap or a layer-tap, said in words."""
+        inner = "nothing" if inner_name == "KC_NO" else self._friendly(inner_name)
+        if descriptions.QK_LAYER_TAP <= code <= descriptions.QK_LAYER_TAP_MAX:
+            return descriptions.layer_tap((code >> 8) & 0x0F, inner)
+        if code & descriptions.QK_MOD_TAP:
+            return descriptions.mod_tap(code, inner)
+        return descriptions.held_with(code, inner)
+
+    def reachable(self, code: int) -> bool:
+        """Whether ``code`` exists on this keyboard: no layer, macro or tap dance
+        beyond what the board has. The static table names 32 layers whatever the
+        board; offering ``MO(20)`` on a 16-layer board would only mislead."""
+        code &= 0xFFFF
+        for _prefix, base_name, _tooltip in LAYER_OPERATIONS:
+            base = KEYCODES.get(base_name)
+            if base is not None and base <= code < base + 32:
+                return code - base < self.layers
+        if descriptions.QK_LAYER_TAP <= code <= descriptions.QK_LAYER_TAP_MAX:
+            return ((code >> 8) & 0x0F) < self.layers
+        macro = macro_index(code)
+        if macro is not None and self.macros:
+            return macro < self.macros
+        base = KEYCODES.get("QK_TAP_DANCE")
+        if base is not None and self.tap_dances and base <= code < base + 256:
+            return code - base < self.tap_dances
+        return True
 
     # -- searching ---------------------------------------------------------------
 
@@ -405,7 +518,7 @@ class KeycodeSet:
         scored: list[tuple[tuple[int, int, str], KeycodeInfo]] = []
         seen: set[int] = set()
         for name, code in self._by_name.items():
-            if code in seen:
+            if code in seen or not self.reachable(code):
                 continue
             info = self.info(code)
             haystacks = (name.lower(), info.label.lower().replace("\n", " "), info.tooltip.lower())
@@ -428,20 +541,6 @@ class KeycodeSet:
 
     # -- composed keycodes -------------------------------------------------------
 
-    @staticmethod
-    def _template_tooltip(outer: str) -> str:
-        if outer.startswith("LT") and outer[2:].isdigit():
-            return (
-                f"Hold for layer {outer[2:]}, tap for the key you pick next. "
-                "Click to pick it."
-            )
-        if outer.endswith("_T"):
-            return (
-                f"Hold for {outer[:-2]}, tap for the key you pick next. "
-                "Click to pick it."
-            )
-        return f"{outer} held down together with the key you pick next. Click to pick it."
-
     def template(self, name: str) -> KeycodeInfo | None:
         """The outer half of a composed keycode, as something the picker can show.
 
@@ -459,7 +558,7 @@ class KeycodeSet:
             code=code,
             name=name,
             label=label.strip(),
-            tooltip=self._template_tooltip(outer),
+            tooltip=descriptions.template(code),
             kind=KIND_TEMPLATE,
         )
 
@@ -495,6 +594,7 @@ class KeycodeSet:
         pickable like anything else; it just asks for a second click.
         """
         entries: list[KeycodeInfo] = []
+        listed = set(CATEGORIES.get(name, ()))
         for qmk_id in CATEGORIES.get(name, ()):
             if qmk_id not in KEYCODES:
                 continue
@@ -504,10 +604,16 @@ class KeycodeSet:
                     entries.append(stub)
                 continue
             entries.append(self.info(KEYCODES[qmk_id]))
+        for qmk_id, _label, _tooltip, category in RELABEL:
+            if category == name and qmk_id not in listed and qmk_id in self._by_name:
+                entries.append(self.info(self._by_name[qmk_id]))
+        for qmk_id, code, _label, _tooltip, category, _other in EXTRA:
+            if category == name:
+                entries.append(self.info(code))
         return entries
 
     def categories(self) -> list[str]:
-        return list(CATEGORIES)
+        return [*CATEGORIES, *(c for c in NEW_CATEGORIES if c not in CATEGORIES)]
 
     def iter_codes(self) -> Iterable[int]:
         return iter(sorted(set(self._by_name.values())))

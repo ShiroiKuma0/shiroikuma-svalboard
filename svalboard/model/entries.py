@@ -311,13 +311,17 @@ class SettingsChanges:
     list is exactly the set of writes to perform.
     """
 
-    def __init__(self) -> None:
-        self._baseline: dict[int, int] = {}
-        self._working: dict[int, int] = {}
-        self._undo: list[tuple[int, int, int]] = []
-        self._redo: list[tuple[int, int, int]] = []
+    def __init__(self, *, default=0) -> None:
+        #: What a key that was never loaded holds — 0 for settings, "" for names. The
+        #: buffer also serves the board's custom values and its stored names, whose
+        #: keys are value ids and (label type, index) pairs.
+        self.default = default
+        self._baseline: dict = {}
+        self._working: dict = {}
+        self._undo: list[tuple] = []
+        self._redo: list[tuple] = []
         self._listeners: list[Callable[[], None]] = []
-        self.supported: set[int] = set()
+        self.supported: set = set()
 
     def subscribe(self, listener: Callable[[], None]) -> None:
         self._listeners.append(listener)
@@ -338,17 +342,23 @@ class SettingsChanges:
         return len(self._working)
 
     def get(self, qsid: int) -> int:
-        return self._working.get(qsid, 0)
+        return self._working.get(qsid, self.default)
+
+    def get_value(self, key, default=None):
+        return self._working.get(key, self.default if default is None else default)
+
+    def working_items(self) -> list[tuple]:
+        return sorted(self._working.items())
 
     def is_changed(self, qsid: int) -> bool:
-        return self._working.get(qsid) != self._baseline.get(qsid)
+        return self._working.get(qsid, self.default) != self._baseline.get(qsid, self.default)
 
     @property
     def is_dirty(self) -> bool:
-        return self._working != self._baseline
+        return any(self.is_changed(key) for key in set(self._working) | set(self._baseline))
 
     def set(self, qsid: int, value: int) -> None:
-        before = self._working.get(qsid, 0)
+        before = self._working.get(qsid, self.default)
         if before == value:
             return
         self._undo.append((qsid, before, value))
@@ -360,7 +370,7 @@ class SettingsChanges:
         return [
             (qsid, value)
             for qsid, value in sorted(self._working.items())
-            if self._baseline.get(qsid) != value
+            if self._baseline.get(qsid, self.default) != value
         ]
 
     def revert_all(self) -> None:
@@ -402,7 +412,7 @@ class SettingsChanges:
             self._baseline = dict(self._working)
         else:
             for qsid in qsids:
-                self._baseline[qsid] = self._working[qsid]
+                self._baseline[qsid] = self._working.get(qsid, self.default)
         self._undo.clear()
         self._redo.clear()
         self._notify()

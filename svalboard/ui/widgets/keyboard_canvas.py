@@ -40,6 +40,7 @@ from ...protocol.keycodes import (
 )
 from ...protocol.kle import KeyPosition, Layout
 from ..theme import Theme
+from .explain import explainer
 from .house import themed_font
 
 #: Which state colour tints a key of each kind. Plain keycodes are untinted.
@@ -276,7 +277,21 @@ class KeyboardCanvas(QWidget):
                 else Qt.CursorShape.ArrowCursor
             )
             self.setToolTip(self._tooltip(hovered))
+            explainer().hovered.emit(self.info_at(hovered))
             self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hovered >= 0:
+            self._hovered = -1
+            self.update()
+        explainer().hovered.emit(None)
+        super().leaveEvent(event)
+
+    def info_at(self, kmid: int):
+        """The keycode at ``kmid`` on the layer shown, or None."""
+        if kmid < 0 or self._keycodes is None or kmid >= len(self._codes):
+            return None
+        return self._keycodes.info(self._codes[kmid])
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

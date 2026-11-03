@@ -2,11 +2,11 @@
 # Copyright (C) 2026 白い熊
 """Reading the QMK console, which is how the Svalboard's live state can be seen.
 
-The pointing-device settings — DPI, which side scrolls, the auto-mouse layer and its
-timer — are not on the wire. They live in the firmware's persisted structure but only
-the layer colours are exposed over the ``0xEE`` channel, so no host program can query
-them. What the firmware *does* offer is ``SV_OUTPUT_STATUS``, a keycode that prints the
-current state to QMK's debug console on a separate HID interface.
+On firmware before Svalboard QMK, the pointing-device settings — DPI, which side
+scrolls, the auto-mouse layer and its timer — were not on the wire at all. Svalboard QMK
+exposes them as VIA custom values, but ``SV_OUTPUT_STATUS`` still prints the live state
+to QMK's debug console on a separate HID interface, and that remains the one view of
+what the firmware is actually doing rather than what it has stored.
 
 So this reads that interface. It is passive: the host cannot make the firmware print,
 because only a physical key press executes a keycode. The application finds where
@@ -26,7 +26,8 @@ from dataclasses import dataclass, field
 
 from .enumerate import HidInterface, find_console
 
-#: The console reports one line at a time in 32-byte reports, zero-padded.
+#: The console reports a line at a time, zero-padded; 32 bytes unless the interface's
+#: descriptor says otherwise.
 REPORT_LENGTH = 32
 
 
@@ -48,6 +49,20 @@ class Status:
     achordion: bool | None = None
     mh_timer: int | None = None
 
+    # Svalboard QMK's status (it dropped Achordion and the MH timer).
+    axis_scroll_lock: bool | None = None
+    natural_scroll: bool | None = None
+    mouse_layer: bool | None = None
+    #: Milliseconds; -1 means the mouse layer never times out.
+    mouse_layer_timeout: int | None = None
+    boost: int | None = None
+    hw_revision: str | None = None
+    scan_pre_us: int | None = None
+    scan_post_us: int | None = None
+    optical_debounce: bool | None = None
+    #: The firmware's own warnings, e.g. that its settings were reset.
+    warnings: list[str] = field(default_factory=list)
+
     #: Console lines that are not key-logger chatter. A live keyboard produces a
     #: great deal of that, and showing it back as "what was read" is useless.
     raw: list[str] = field(default_factory=list)
@@ -67,6 +82,7 @@ class Status:
             for value in (
                 self.board, self.firmware, self.left_cpi, self.right_cpi,
                 self.left_scroll, self.right_scroll, self.achordion, self.mh_timer,
+                self.axis_scroll_lock, self.mouse_layer, self.hw_revision,
             )
         )
 
@@ -89,6 +105,23 @@ class Status:
             parts.append(f"achordion {'on' if self.achordion else 'off'}")
         if self.mh_timer is not None:
             parts.append(f"mouse-key timer {self.mh_timer} ms")
+        if self.mouse_layer is not None:
+            text = f"mouse layer {'on' if self.mouse_layer else 'off'}"
+            if self.mouse_layer and self.mouse_layer_timeout is not None:
+                timeout = self.mouse_layer_timeout
+                text += ", no timeout" if timeout < 0 else f", {timeout} ms"
+            parts.append(text)
+        if self.axis_scroll_lock is not None:
+            parts.append(f"axis scroll lock {'on' if self.axis_scroll_lock else 'off'}")
+        if self.natural_scroll is not None:
+            parts.append(f"natural scroll {'on' if self.natural_scroll else 'off'}")
+        if self.boost and self.boost > 1:
+            parts.append(f"boost ×{self.boost}")
+        if self.scan_pre_us is not None and self.scan_post_us is not None:
+            parts.append(f"scan {self.scan_pre_us}/{self.scan_post_us} µs")
+        if self.hw_revision:
+            parts.append(f"hardware rev {self.hw_revision}")
+        parts.extend(self.warnings)
         return " · ".join(parts)
 
 
@@ -101,6 +134,16 @@ _SCROLL = re.compile(r"scroll\s*:?\s*(yes|no|on|off|true|false|[01])", re.I)
 _CPI = re.compile(r"cpi\s*:?\s*(\d+)", re.I)
 _ACHORDION = re.compile(r"achordion\s*:?\s*(yes|no|on|off|true|false|[01])", re.I)
 _MH_TIMER = re.compile(r"m[hH]\s*keys?\s*timer\s*:?\s*(\d+)", re.I)
+_YES_NO = r"(yes|no|on|off|true|false|[01])"
+_AXIS = re.compile(r"axis\s+scroll\s+lock\s*:\s*" + _YES_NO, re.I)
+_NATURAL = re.compile(r"natural\s+scroll\s*:\s*" + _YES_NO, re.I)
+_MOUSE_LAYER = re.compile(r"mouse\s+layer\s*:\s*" + _YES_NO, re.I)
+_MOUSE_TIMEOUT = re.compile(r"mouse\s+layer\s+timeout\s*:\s*(-?\d+)", re.I)
+_BOOST = re.compile(r"boost\s*:.*\bmult\s*=\s*(\d+)", re.I)
+_HW = re.compile(r"hw\s+rev\s*:\s*([^,]+)", re.I)
+_SCAN = re.compile(r"scan\s+timing\s*:\s*pre\s+(\d+)\s*us\s*,\s*post\s+(\d+)", re.I)
+_DEBOUNCE = re.compile(r"optical\s+debounce\s*:\s*" + _YES_NO, re.I)
+_FIRMWARE_WARNINGS = ("settings were reset", "settings can't be saved")
 
 
 def _truthy(text: str) -> bool:
@@ -114,11 +157,20 @@ def is_keylog(line: str) -> bool:
 def parse(lines: list[str]) -> Status:
     """Read a status dump.
 
-    The wording is the firmware's, taken from a real dump rather than guessed::
+    The wording is the firmware's, taken from a real dump rather than guessed. Vial
+    firmware printed this to the console::
 
         svalboard/trackball/pmw3389/right:vial @ v24.10.24
         Left Ptr: Scroll yes, cpi: 2400, Right Ptr: Scroll no, cpi: 1600
         Achordion: no, MH Keys Timer: 500
+
+    Svalboard QMK types it instead (``output_keyboard_info`` in svalboard.c), keeping
+    the first two lines and adding, among others::
+
+        Axis Scroll Lock: yes (is Mac: 0), Natural Scroll: no, Mouse Layer: yes
+            (left: yes, right: yes), Mouse Layer Timeout: 500 ms (-1 = none)
+        BOOST: hold[2,3,5]=0,0,0  tg[2,3,5]=0,0,0  mult=1
+        HW rev: A, Scan timing: pre 90 us, post 90 us, Optical debounce: on
 
     Both pointers share a line, so it is split on "Right Ptr" before the scroll and
     CPI values are read — otherwise the first match would claim both.
@@ -154,6 +206,26 @@ def parse(lines: list[str]) -> Status:
         timer = _MH_TIMER.search(line)
         if timer:
             status.mh_timer = int(timer.group(1))
+
+        for pattern, name in (
+            (_AXIS, "axis_scroll_lock"),
+            (_NATURAL, "natural_scroll"),
+            (_MOUSE_LAYER, "mouse_layer"),
+            (_DEBOUNCE, "optical_debounce"),
+        ):
+            found = pattern.search(line)
+            if found:
+                setattr(status, name, _truthy(found.group(1)))
+        if (found := _MOUSE_TIMEOUT.search(line)):
+            status.mouse_layer_timeout = int(found.group(1))
+        if (found := _BOOST.search(line)):
+            status.boost = int(found.group(1))
+        if (found := _HW.search(line)):
+            status.hw_revision = found.group(1).strip()
+        if (found := _SCAN.search(line)):
+            status.scan_pre_us, status.scan_post_us = int(found.group(1)), int(found.group(2))
+        if any(line.strip().lower().startswith(w) for w in _FIRMWARE_WARNINGS):
+            status.warnings.append(line.strip())
 
     return status
 
@@ -205,7 +277,8 @@ class ConsoleReader:
         if not poller.poll(timeout * 1000.0):
             return None
         try:
-            return os.read(self._fd, REPORT_LENGTH)
+            length = self.interface.report_length if self.interface else REPORT_LENGTH
+            return os.read(self._fd, max(length, REPORT_LENGTH))
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 return None

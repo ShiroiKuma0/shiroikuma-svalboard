@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QAction, QIcon, QKeySequence
+from PyQt6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from .hid.transport import DeviceNotPermitted, TransportError
 from .model.changes import KeymapChanges
 from .model.entries import EntryChanges, MacroChanges, SettingsChanges
+from .protocol.pointing import FEATURE2_POINTING_HARDWARE
 from .model.notes import MacroNotes
 from .model.exports import from_vil, to_keymap_header, to_vil
 from .model.printable import to_html
@@ -39,8 +40,9 @@ from .model.files import (
     load,
     save_kbi,
 )
-from .protocol.dynamic import Combo, KeyOverride, TapDance
-from .protocol.keyboard import Keyboard, ProtocolError
+from .protocol.constants import Label
+from .protocol.dynamic import AltRepeatKey, Combo, KeyOverride, Leader, TapDance
+from .protocol.keyboard import Keyboard, ProtocolError, fit_label
 from .protocol.keycodes import (
     MODIFIER_RIGHT,
     MODIFIERS,
@@ -48,7 +50,15 @@ from .protocol.keycodes import (
     modifier_mask,
     with_modifiers,
 )
-from .ui.pages.entries import ComboPage, KeyOverridePage, TapDancePage
+from .ui.pages.board import BoardSettingsPage
+from .ui.pages.entries import (
+    AltRepeatPage,
+    ComboPage,
+    KeyOverridePage,
+    LeaderPage,
+    TapDancePage,
+)
+from .ui.pages.help import HelpPage
 from .ui.pages.macros import MacroPage
 from .ui.pages.qmk import QmkSettingsPage
 from .ui.pages.svalboard import SvalboardPage
@@ -72,6 +82,33 @@ def version() -> str:
         return "0.1.0 (from a checkout)"
 
 
+def _from_vial_firmware(backup) -> bool:
+    """Whether a backup was taken from Vial firmware rather than Svalboard QMK."""
+    extra = backup.passthrough
+    return bool(extra.get("vial_proto")) and int(extra.get("sval_proto") or 0) < 3
+
+
+class _BoardNames:
+    """One kind of board-stored name, as the macro page edits it."""
+
+    def __init__(self, labels: SettingsChanges, kind: int) -> None:
+        self._labels = labels
+        self._kind = int(kind)
+
+    def get(self, index: int) -> str:
+        return str(self._labels.get_value((self._kind, index), ""))
+
+    def set(self, index: int, text: str) -> None:
+        self._labels.set((self._kind, index), text)
+
+    def is_changed(self, index: int) -> bool:
+        return self._labels.is_changed((self._kind, index))
+
+    @staticmethod
+    def fit(text: str) -> str:
+        return fit_label(text)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, theme: Theme) -> None:
         super().__init__()
@@ -83,10 +120,17 @@ class MainWindow(QMainWindow):
         self._tapdances: EntryChanges | None = None
         self._combos: EntryChanges | None = None
         self._overrides: EntryChanges | None = None
+        self._alt_repeats: EntryChanges | None = None
+        self._leaders: EntryChanges | None = None
         self._qmk: SettingsChanges | None = None
+        #: The board's own settings, keyed by Control.slot (channel and value id).
+        self._board: SettingsChanges | None = None
+        #: Names stored on the board, keyed by (label type, index).
+        self._labels: SettingsChanges | None = None
+        #: Layer names while no keyboard is connected (from a loaded backup).
+        self._offline_layer_names: dict[int, str] = {}
         self._armed = None
         self._keycodes = None
-        self._layer_names: dict[int, str] = {}
         self._sized_to_content = False
         self._absorbed = False
 
@@ -101,6 +145,7 @@ class MainWindow(QMainWindow):
         self.layers = LayerStrip(theme)
         self.layers.layerSelected.connect(self._on_layer_selected)
         self.layers.renameRequested.connect(self._rename_layer)
+        self.layers.defaultRequested.connect(self._make_default_layer)
 
         self.picker = KeycodePicker(theme)
         self.picker.keycodeChosen.connect(self._assign)
@@ -128,12 +173,20 @@ class MainWindow(QMainWindow):
         self.tapdance_page = TapDancePage(theme)
         self.combo_page = ComboPage(theme)
         self.override_page = KeyOverridePage(theme)
-        for page in (self.macro_page, self.tapdance_page, self.combo_page,
-                     self.override_page):
+        self.alt_repeat_page = AltRepeatPage(theme)
+        self.leader_page = LeaderPage(theme)
+        for page in self._slot_pages():
             page.slotArmed.connect(self._arm_slot)
         self.qmk_page = QmkSettingsPage(theme)
+        self.board_page = BoardSettingsPage(theme)
         self.sval_page = SvalboardPage(theme)
         self.sval_page.statusRequested.connect(self._read_status)
+        self.sval_page.pointingRefreshRequested.connect(self._refresh_pointing)
+        self.sval_page.nameSaveRequested.connect(self._save_board_name)
+        self.sval_page.restartRequested.connect(self._restart_keyboard)
+        self.sval_page.firmwareRequested.connect(self._update_firmware)
+        self.sval_page.clusterChosen.connect(self._choose_cluster)
+        self.sval_page.presetRequested.connect(self._apply_cluster_preset)
         self.tester_page = TesterPage(theme)
         self.tester_page.keyPressed.connect(self._on_physical_press)
 
@@ -143,10 +196,22 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tapdance_page, "Tap dances")
         self.tabs.addTab(self.combo_page, "Combos")
         self.tabs.addTab(self.override_page, "Key overrides")
+        self.tabs.addTab(self.alt_repeat_page, "Alt repeat")
+        self.tabs.addTab(self.leader_page, "Leaders")
         self.tabs.addTab(self.qmk_page, "QMK settings")
+        self.tabs.addTab(self.board_page, "Board settings")
         self.tabs.addTab(self.sval_page, "Svalboard")
         self.tabs.addTab(self.tester_page, "Key tester")
+        self.help_page = HelpPage(theme)
+        self.tabs.addTab(self.help_page, "Help")
         self.tabs.currentChanged.connect(lambda _i: self._disarm())
+        # The picker has nothing to do while reading the docs; the page takes its room.
+        self.tabs.currentChanged.connect(
+            lambda i: self.picker.setVisible(self.tabs.widget(i) is not self.help_page)
+        )
+        help_key = QShortcut(QKeySequence(QKeySequence.StandardKey.HelpContents), self)
+        help_key.activated.connect(lambda: self.tabs.setCurrentWidget(self.help_page))
+        self._board_tab = board
 
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.addWidget(self.tabs)
@@ -403,20 +468,51 @@ class MainWindow(QMainWindow):
         self._theme.settings.setValue(self.PICKER_ZOOM_KEY, zoom)
         self.statusBar().showMessage(f"Keycodes {zoom * 100:.0f}%", 1500)
 
+    def _slot_pages(self) -> tuple:
+        """The pages whose fields are filled from the keycode picker."""
+        return (self.macro_page, self.tapdance_page, self.combo_page,
+                self.override_page, self.alt_repeat_page, self.leader_page)
+
+    def _entry_buffers(self) -> tuple:
+        return (self._tapdances, self._combos, self._overrides,
+                self._alt_repeats, self._leaders)
+
     def _buffers(self) -> list:
         """Every edit buffer, so undo and commit treat them uniformly."""
         return [
             buffer
             for buffer in (
-                self._changes, self._macros, self._tapdances,
-                self._combos, self._overrides, self._qmk,
+                self._changes, self._macros, *self._entry_buffers(),
+                self._qmk, self._board, self._labels,
             )
             if buffer is not None
         ]
 
+    # -- names stored on the board -------------------------------------------------
+
+    @property
+    def _layer_names(self) -> dict[int, str]:
+        if self._labels is None:
+            return dict(self._offline_layer_names)
+        return {
+            index: text
+            for (kind, index), text in self._labels.working_items()
+            if kind == Label.LAYER and text
+        }
+
+    def _set_layer_name(self, index: int, name: str) -> None:
+        name = fit_label(name).strip()
+        if self._labels is None:
+            if name:
+                self._offline_layer_names[index] = name
+            else:
+                self._offline_layer_names.pop(index, None)
+            return
+        self._labels.set((int(Label.LAYER), index), name)
+
     def _pending_count(self) -> int:
         total = len(self._changes.pending()) if self._changes else 0
-        for buffer in (self._tapdances, self._combos, self._overrides):
+        for buffer in (*self._entry_buffers(), self._board, self._labels):
             if buffer is not None:
                 total += len(buffer.pending())
         if self._macros is not None and self._macros.is_dirty:
@@ -482,14 +578,35 @@ class MainWindow(QMainWindow):
         self._overrides = EntryChanges(empty=KeyOverride)
         self._overrides.load(state.key_overrides)
         self._overrides.subscribe(self._on_changes)
+        self._alt_repeats = EntryChanges(empty=AltRepeatKey)
+        self._alt_repeats.load(state.alt_repeat_keys)
+        self._alt_repeats.subscribe(self._on_changes)
+        self._leaders = EntryChanges(empty=Leader)
+        self._leaders.load(state.leaders)
+        self._leaders.subscribe(self._on_changes)
+
+        self._board = SettingsChanges()
+        self._board.load(state.custom_values, set(state.custom_values))
+        self._board.subscribe(self._on_changes)
+        self._labels = SettingsChanges(default="")
+        self._labels.load(dict(state.labels), set())
+        self._labels.subscribe(self._on_changes)
+        if self._offline_layer_names:
+            # Names from a backup loaded before connecting become pending board names.
+            for index, name in self._offline_layer_names.items():
+                self._set_layer_name(index, name)
+            self._offline_layer_names.clear()
 
         self._qmk = SettingsChanges()
         self._qmk.load(state.qmk_values, state.qmk_supported)
         self._qmk.subscribe(self._on_changes)
 
         self._macro_notes = MacroNotes(self._theme.settings, state.identity.keyboard_id)
-        self.macro_page.bind(self._macros, self._keycodes, self._macro_notes)
+        self.macro_page.bind(
+            self._macros, self._keycodes, self._macro_notes, _BoardNames(self._labels, Label.MACRO)
+        )
         self.qmk_page.bind(self._qmk)
+        self.board_page.bind(self._board, state.menus)
         self._bind_svalboard_page(state)
         self.tester_page.bind(
             state.layout, self._keyboard.read_matrix, rows=state.rows, cols=state.cols
@@ -499,6 +616,8 @@ class MainWindow(QMainWindow):
         self.override_page.bind(
             self._overrides, self._keycodes, layers=state.capacities.layers
         )
+        self.alt_repeat_page.bind(self._alt_repeats, self._keycodes)
+        self.leader_page.bind(self._leaders, self._keycodes)
 
         self.canvas.set_board(state.layout, self._keycodes)
         self.layers.build(state.capacities.layers)
@@ -517,15 +636,17 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._size_to_content)
 
         identity = state.identity
-        extension = (
-            f"Svalboard extension {identity.sval_protocol}"
-            if identity.has_svalboard_extension
-            else "no Svalboard extension (layer colours unavailable)"
+        message = (
+            f"{state.name} — Svalboard protocol {identity.sval_protocol}, "
+            f"VIA {identity.via_protocol}, keycodes {identity.keycode_version_text}, "
+            f"{state.capacities.layers} layers, {state.capacities.macros} macros."
         )
-        self.statusBar().showMessage(
-            f"{state.name} — Vial {identity.vial_protocol}, VIA {identity.via_protocol}, "
-            f"{state.capacities.layers} layers, {extension}."
-        )
+        if identity.storage_flags & 0b101:
+            message += (
+                " The keyboard reset its settings after a firmware change or a storage "
+                "fault — reload a backup if it lost your layout."
+            )
+        self.statusBar().showMessage(message)
 
     def _problem(self, title: str, detail: str) -> None:
         self.statusBar().showMessage(detail)
@@ -546,6 +667,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_layer(
             self._changes.layer(index), baseline=self._changes.baseline_layer(index)
         )
+        self.picker.set_resting(self.canvas.info_at(self.canvas.selected()))
         self._refresh_layer_strip()
 
     def _refresh_layer_strip(self) -> None:
@@ -557,16 +679,20 @@ class MainWindow(QMainWindow):
             if any(code for code in self._changes.layer(index))
         }
         self.layers.refresh(
-            used=used, changed=self._changes.changed_layers(), names=self._layer_names
+            used=used,
+            changed=self._changes.changed_layers(),
+            names=self._layer_names,
+            default=self._keyboard.state.default_layer if self._keyboard else None,
         )
 
     def _on_layer_selected(self, index: int) -> None:
         self._show_layer(index)
 
-    def _on_key_selected(self, _kmid: int) -> None:
+    def _on_key_selected(self, kmid: int) -> None:
         # Choosing a key on the board disarms any editor field, so the picker
         # cannot fill something the user has stopped looking at.
         self._disarm()
+        self.picker.set_resting(self.canvas.info_at(kmid))
 
     def _board_menu(self, position) -> None:
         if self._changes is None or self.canvas.selected() < 0:
@@ -688,6 +814,8 @@ class MainWindow(QMainWindow):
         self._disarm()
         self._armed = (slot, setter)
         slot.set_active(True)
+        if self._keycodes is not None:
+            self.picker.set_resting(self._keycodes.info(slot.code()))
         self.statusBar().showMessage("Now choose a keycode below.", 4000)
 
     def _disarm(self) -> None:
@@ -695,8 +823,7 @@ class MainWindow(QMainWindow):
         if armed is not None:
             armed[0].set_active(False)
         self._armed = None
-        for page in (self.macro_page, self.tapdance_page, self.combo_page,
-                     self.override_page):
+        for page in self._slot_pages():
             page.clear_arming()
 
     def _assign(self, info) -> None:
@@ -706,11 +833,12 @@ class MainWindow(QMainWindow):
             self._armed = None
             setter(info.code)
             self._disarm()
+            self.picker.set_resting(info)
             return
 
         if self._changes is None:
             return
-        if self.tabs.currentIndex() != 0:
+        if self.tabs.currentWidget() is not self._board_tab:
             self.statusBar().showMessage("Choose a field to fill first.", 4000)
             return
         kmid = self.canvas.selected()
@@ -718,6 +846,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Choose a key on the board first.")
             return
         self._changes.set_key(self._current_layer(), kmid, info.code)
+        self.picker.set_resting(info)
         self._advance()
 
     # -- assign and edit ---------------------------------------------------------
@@ -743,14 +872,14 @@ class MainWindow(QMainWindow):
 
         if kind == "macro":
             index = self._macros.first_empty() if self._macros else None
-            what, page = "macro", 1
+            what, page = "macro", self.macro_page
         else:
             index = (
                 self._tapdances.first_empty(lambda entry: entry.is_empty)
                 if self._tapdances
                 else None
             )
-            what, page = "tap dance", 2
+            what, page = "tap dance", self.tapdance_page
 
         if index is None:
             self._problem(
@@ -761,7 +890,7 @@ class MainWindow(QMainWindow):
 
         name = f"M{index}" if kind == "macro" else f"TD({index})"
         self._changes.set_key(self._current_layer(), kmid, self._keycodes.parse(name))
-        self.tabs.setCurrentIndex(page)
+        self.tabs.setCurrentWidget(page)
         if kind == "macro":
             self.macro_page.show_macro(index)
         self.statusBar().showMessage(f"Bound {name} to the selected key.", 4000)
@@ -793,15 +922,26 @@ class MainWindow(QMainWindow):
         self._rebuild_pages()
 
     def _buffer_for_tab(self):
-        return {
-            0: self._changes, 1: self._macros, 2: self._tapdances,
-            3: self._combos, 4: self._overrides, 5: self._qmk,
-        }.get(self.tabs.currentIndex())
+        current = self.tabs.currentWidget()
+        for page, buffer in (
+            (self._board_tab, self._changes),
+            (self.macro_page, self._macros),
+            (self.tapdance_page, self._tapdances),
+            (self.combo_page, self._combos),
+            (self.override_page, self._overrides),
+            (self.alt_repeat_page, self._alt_repeats),
+            (self.leader_page, self._leaders),
+            (self.qmk_page, self._qmk),
+            (self.board_page, self._board),
+        ):
+            if page is current:
+                return buffer
+        return None
 
     def _rebuild_pages(self) -> None:
-        for page in (self.macro_page, self.tapdance_page, self.combo_page,
-                     self.override_page, self.qmk_page):
+        for page in (*self._slot_pages(), self.qmk_page, self.board_page):
             page.rebuild()
+        self._refresh_layer_strip()
 
     def _revert_all(self) -> None:
         buffers = [buffer for buffer in self._buffers() if buffer.is_dirty]
@@ -854,6 +994,8 @@ class MainWindow(QMainWindow):
                 (self._tapdances, self._keyboard.write_tap_dance),
                 (self._combos, self._keyboard.write_combo),
                 (self._overrides, self._keyboard.write_key_override),
+                (self._alt_repeats, self._keyboard.write_alt_repeat_key),
+                (self._leaders, self._keyboard.write_leader),
             ):
                 if buffer is None:
                     continue
@@ -874,13 +1016,36 @@ class MainWindow(QMainWindow):
                 if applied:
                     self._qmk.mark_written(applied)
 
+            if self._board is not None and self._board.pending():
+                by_id = {
+                    control.slot: control
+                    for control in self._keyboard.state.menu_controls
+                }
+                writes = [
+                    (by_id[value_id], value)
+                    for value_id, value in self._board.pending()
+                    if value_id in by_id
+                ]
+                self._keyboard.write_menu_values(writes)
+                self._board.mark_written([value_id for value_id, _ in writes])
+                written += len(writes)
+
+            if self._labels is not None:
+                applied = []
+                for (kind, index), text in self._labels.pending():
+                    self._keyboard.write_label(kind, index, text)
+                    applied.append((kind, index))
+                    written += 1
+                if applied:
+                    self._labels.mark_written(applied)
+
             # Macros go last and go whole: they share one buffer, so there is no
             # partial state to leave behind if this is the step that fails.
             if self._macros is not None and self._macros.is_dirty:
                 self._keyboard.write_macros(self._macros.working, self._macros.size)
                 self._macros.mark_written()
                 written += 1
-        except TransportError as exc:
+        except (TransportError, ProtocolError) as exc:
             self._rebuild_pages()
             self._problem(
                 "The write was interrupted",
@@ -913,12 +1078,13 @@ class MainWindow(QMainWindow):
         )
         if not accepted:
             return
-        name = name.strip()
-        if name:
-            self._layer_names[index] = name
-        else:
-            self._layer_names.pop(index, None)
+        fitted = fit_label(name).strip()
+        self._set_layer_name(index, fitted)
         self._refresh_layer_strip()
+        if fitted != name.strip():
+            self.statusBar().showMessage(
+                f"Layer names are stored on the keyboard in 16 bytes; kept “{fitted}”.", 6000
+            )
 
     #: The computer's keyboard layout, remembered beside the zooms: it describes
     #: this machine rather than the keyboard, and has no place in an export.
@@ -1014,8 +1180,6 @@ class MainWindow(QMainWindow):
     # -- the Svalboard panel -----------------------------------------------------
 
     def _bind_svalboard_page(self, state) -> None:
-        from .hid.console import ConsoleReader
-
         names = [
             str(entry.get("name") or "")
             for entry in state.definition.get("customKeycodes") or []
@@ -1034,17 +1198,289 @@ class MainWindow(QMainWindow):
             custom_names=names,
             bindings=bindings,
             has_extension=state.identity.has_svalboard_extension,
-            console_available=ConsoleReader().available,
+            console_available=True,
+            hardware=self._hardware_view(state),
+        )
+        self._look_for_firmware(state.firmware_version)
+
+    # -- firmware ----------------------------------------------------------------
+
+    def _refresh_pointing(self) -> None:
+        """Read the pointing report again, off the GUI thread."""
+        from .ui.widgets.firmware_dialog import Job
+
+        keyboard = self._keyboard
+        if keyboard is None or getattr(self, "_pointing_job", None) is not None:
+            return
+
+        def read(_report):
+            return keyboard.read_pointing()
+
+        def done(report) -> None:
+            self._pointing_job = None
+            keyboard.state.pointing = report
+            self.sval_page.show_pointing(report)
+            self.statusBar().showMessage("Pointing modules read again.", 3000)
+
+        def failed(why: str) -> None:
+            self._pointing_job = None
+            self.sval_page.show_pointing(None, error=f"Could not read the report: {why}")
+
+        job = Job(read, self)
+        job.succeeded.connect(done)
+        job.failed.connect(failed)
+        job.finished.connect(job.deleteLater)
+        self._pointing_job = job
+        job.start()
+
+    def _look_for_firmware(self, installed: str) -> None:
+        """Ask GitHub, off the GUI thread, whether a newer release exists; say so on
+        the Svalboard page. Silent when offline."""
+        from .protocol import releases
+        from .ui.widgets.firmware_dialog import Job
+
+        if not installed:
+            return
+
+        def show(best) -> None:
+            if best is not None and releases.is_newer(best.tag, installed):
+                self.sval_page.show_firmware_news(f"{best.tag} is available")
+                self.statusBar().showMessage(
+                    f"Svalboard firmware {best.tag} is available: Svalboard page → Firmware.", 8000
+                )
+
+        # Once a session is enough; a reconnect reuses the answer.
+        if hasattr(self, "_latest_release"):
+            show(self._latest_release)
+            return
+        if getattr(self, "_firmware_lookup", None) is not None:
+            return
+
+        def look(_report):
+            return releases.latest(releases.fetch_releases())
+
+        def found(best) -> None:
+            self._firmware_lookup = None
+            self._latest_release = best
+            show(best)
+
+        def failed(_why: str) -> None:
+            self._firmware_lookup = None
+
+        job = Job(look, self)
+        job.succeeded.connect(found)
+        job.failed.connect(failed)
+        job.finished.connect(job.deleteLater)
+        self._firmware_lookup = job
+        job.start()
+
+    def _update_firmware(self) -> None:
+        from .ui.widgets.firmware_dialog import FirmwareDialog
+
+        if self._keyboard is None:
+            return
+        pending = self._pending_count()
+        if pending and not self._confirm(
+            "Update with unwritten changes?",
+            f"{pending} change{'' if pending == 1 else 's'} not yet written will be "
+            "discarded: the keyboard restarts after an update and is read afresh. "
+            "Write them first to keep them.",
+            "Continue",
+        ):
+            return
+        self.tester_page.set_polling(False)
+        dialog = FirmwareDialog(
+            self._theme,
+            self._keyboard,
+            self._keyboard.state.firmware_version,
+            reopen=Keyboard.open,
+            parent=self,
+        )
+        dialog.exec()
+        if dialog.restarted:
+            self._keyboard = None  # the dialog closed it; the board restarted
+            self.connect_keyboard()
+
+    # -- the board itself: name, clusters, default layer, restart ----------------
+
+    def _hardware_view(self, state):
+        from .protocol.fragments import instances, is_widget_only, resolve
+        from .ui.pages.svalboard import Hardware, Position, set_cluster_names
+
+        fragments = state.definition.get("fragments") or {}
+        positions = []
+        rows: dict[int, str] = {}
+        for index, instance in enumerate(instances(state.definition)):
+            title = str(instance.get("id") or index).replace("_", " ")
+            options = list(instance.get("fragment_options") or [])
+            chosen = resolve(
+                state.definition, index, instance,
+                selections=state.fragment_selections, detected=state.fragment_detected,
+            )
+            describe = lambda name: str((fragments.get(name) or {}).get("description") or name)  # noqa: E731
+            for option in options:
+                for pair in option.get("matrix_map") or []:
+                    rows.setdefault(int(pair[0]), title)
+            if is_widget_only(state.definition, instance):
+                found = state.fragment_detected[index] if index < len(state.fragment_detected) else 0xFF
+                positions.append(Position(
+                    index=index, title=title.capitalize(), detected_only=True,
+                    detected=describe(chosen["fragment"]) if chosen and found != 0xFF else "",
+                ))
+                continue
+            positions.append(Position(
+                index=index,
+                title=title.capitalize(),
+                options=[describe(option.get("fragment")) for option in options],
+                chosen=options.index(chosen) if chosen in options else 0,
+            ))
+        if rows:
+            set_cluster_names(rows)
+        return Hardware(
+            name=state.board_name,
+            name_max=state.board_name_max,
+            serial=state.identity.serial,
+            firmware=state.firmware_version,
+            positions=positions,
+            pointing=state.pointing,
+            pointing_supported=bool(
+                state.identity.features[1] & FEATURE2_POINTING_HARDWARE
+            ),
         )
 
-    def _read_status(self) -> None:
-        """Listen to the console while 白い熊 presses the Output Status key.
+    def _write_clusters(self, selections: list[int]) -> None:
+        from .protocol.fragments import compose
 
-        The host cannot trigger a keycode — only a physical press executes one — so
-        this says which key to press rather than pretending to do it.
+        state = self._keyboard.state
+        try:
+            self._keyboard.write_fragment_selections(selections)
+        except (TransportError, ProtocolError) as exc:
+            self._problem("The cluster choice was not saved", str(exc))
+            return
+        state.layout = compose(
+            state.definition,
+            selections=state.fragment_selections,
+            detected=state.fragment_detected,
+        )
+        self.canvas.set_board(state.layout, self._keycodes)
+        self.tester_page.bind(
+            state.layout, self._keyboard.read_matrix, rows=state.rows, cols=state.cols
+        )
+        self._show_layer(self._current_layer())
+        self._bind_svalboard_page(state)
+        self.statusBar().showMessage("Cluster choice saved on the keyboard.", 4000)
+
+    def _choose_cluster(self, position: int, option: int) -> None:
+        if self._keyboard is None:
+            return
+        selections = list(self._keyboard.state.fragment_selections)
+        while len(selections) <= position:
+            selections.append(0xFF)
+        if selections[position] == option:
+            return
+        selections[position] = option
+        self._write_clusters(selections)
+
+    def _apply_cluster_preset(self, preset: str) -> None:
+        """Default: every finger 5-key; 6-key: every finger 6-key; Fang: 6-key on the
+        index and pinky fingers. The thumbs and pointing modules are left alone."""
+        from .protocol.fragments import instances, is_widget_only
+
+        if self._keyboard is None:
+            return
+        state = self._keyboard.state
+        selections = list(state.fragment_selections)
+        for index, instance in enumerate(instances(state.definition)):
+            name = str(instance.get("id") or "")
+            if is_widget_only(state.definition, instance) or "thumb" in name:
+                continue
+            six = preset == "6-key" or (
+                preset == "Fang" and name.endswith(("index", "pinky"))
+            )
+            wanted = "finger_6" if six else "finger_5"
+            options = [o.get("fragment") for o in instance.get("fragment_options") or []]
+            if wanted in options:
+                while len(selections) <= index:
+                    selections.append(0xFF)
+                selections[index] = options.index(wanted)
+        if selections != state.fragment_selections:
+            self._write_clusters(selections)
+
+    def _make_default_layer(self, layer: int) -> None:
+        if self._keyboard is None:
+            return
+        if not self._confirm(
+            f"Make layer {layer} the default?",
+            f"The keyboard will start on layer {layer}, now and after it loses power. "
+            "This is written at once.",
+            "Make default",
+        ):
+            return
+        try:
+            self._keyboard.set_default_layer(layer)
+        except (TransportError, ProtocolError) as exc:
+            self._problem("The default layer was not set", str(exc))
+            return
+        self._refresh_layer_strip()
+        self.statusBar().showMessage(f"Layer {layer} is now the default.", 4000)
+
+    def _save_board_name(self, name: str) -> None:
+        from .protocol.keyboard import ProtocolError as _ProtocolError
+
+        if self._keyboard is None:
+            return
+        if name == self._keyboard.state.board_name:
+            self.statusBar().showMessage("The name is unchanged.", 3000)
+            return
+        if not self._confirm(
+            "Save the keyboard's name?",
+            f"“{name or 'Svalboard'}” is written to the keyboard at once. The computer "
+            "shows it after the keyboard restarts.",
+            "Save",
+        ):
+            return
+        try:
+            self._keyboard.write_board_name(name)
+        except (TransportError, _ProtocolError) as exc:
+            self._problem("The name was not saved", str(exc))
+            return
+        self.statusBar().showMessage(
+            "Name saved. Restart the keyboard for the computer to see it.", 6000
+        )
+
+    def _restart_keyboard(self) -> None:
+        if self._keyboard is None:
+            return
+        pending = self._pending_count()
+        if pending and not self._confirm(
+            "Restart with unwritten changes?",
+            f"{pending} change{'' if pending == 1 else 's'} not yet written will be "
+            "discarded: the keyboard is read afresh when it comes back. Write them "
+            "first to keep them.",
+            "Restart and discard",
+        ):
+            return
+        try:
+            self._keyboard.restart()
+        except TransportError:
+            pass  # It may already be going.
+        self.statusBar().showMessage("The keyboard is restarting…")
+        QTimer.singleShot(4000, self._reconnect_after_restart)
+
+    def _reconnect_after_restart(self) -> None:
+        self.connect_keyboard()
+
+    def _read_status(self) -> None:
+        """Catch the status the keyboard types when its Output Status key is pressed.
+
+        Svalboard QMK types the report as keystrokes into the focused window rather
+        than printing it to the debug console, so this opens a focused box for it to
+        land in. The host cannot press the key itself — only a physical press runs a
+        keycode — so the dialog says which key to press.
         """
-        from .hid.console import ConsoleReader
+        from .hid.console import parse
         from .ui.pages.svalboard import describe_position
+        from .ui.widgets.status_capture import StatusCapture
 
         if self._keyboard is None or self._keycodes is None:
             return
@@ -1059,7 +1495,7 @@ class MainWindow(QMainWindow):
 
         where = []
         per_layer = state.keys_per_layer
-        for index, code in enumerate(state.keymap):
+        for index, code in enumerate(self._changes.baseline if self._changes else state.keymap):
             if code == target:
                 layer, rest = divmod(index, per_layer)
                 row, col = divmod(rest, state.cols)
@@ -1067,48 +1503,30 @@ class MainWindow(QMainWindow):
 
         if not where:
             self.sval_page.show_status(
-                "Output Status is not bound to any key. Bind it from the picker "
-                "first, write, and then read again.",
+                "Output Status is not bound to any key on the keyboard. Bind it from "
+                "the picker, write, and then read again.",
                 warning=True,
             )
             return
 
-        reader = ConsoleReader()
-        if not reader.available:
-            self.sval_page.show_status("No console interface.", warning=True)
+        capture = StatusCapture(self._theme, where[0], self)
+        if not capture.exec() and not capture.lines():
+            self.sval_page.show_status("Not read.")
             return
-
-        self.sval_page.show_status(f"Press Output Status now — {where[0]}.")
-        QApplication.processEvents()
-        try:
-            with reader:
-                reader.drain()
-                status = reader.read_status(seconds=6.0)
-        except OSError as exc:
-            self.sval_page.show_status(f"Could not read the console: {exc}", warning=True)
-            return
-
+        lines = capture.lines()
+        status = parse(lines)
         if status.recognised:
             self.sval_page.show_status(status.summary())
-            return
-
-        # A live keyboard fills this console with key-logger chatter, so "something
-        # arrived" is not evidence the status did. Say which happened.
-        if status.keylog_lines and not status.raw:
+        elif lines:
+            shown = "\n".join(lines[:6])
             self.sval_page.show_status(
-                f"The console is alive — {status.keylog_lines} key events were seen — "
-                "but no status arrived. Was the Output Status key the one pressed?",
+                "Text arrived but was not recognised — if this computer is not set to a "
+                f"US keyboard layout, the keyboard's typing comes out changed:\n{shown}",
                 warning=True,
-            )
-        elif status.raw:
-            shown = "\n".join(status.raw[:6])
-            self.sval_page.show_status(
-                f"Read, but nothing recognised:\n{shown}", warning=True
             )
         else:
             self.sval_page.show_status(
-                "Nothing arrived on the console. The key may not have been pressed, "
-                "or this firmware may not print its status.",
+                "Nothing was typed. Was the Output Status key the one pressed?",
                 warning=True,
             )
 
@@ -1130,7 +1548,70 @@ class MainWindow(QMainWindow):
             tap_dances=self._tapdances.working if self._tapdances else None,
             combos=self._combos.working if self._combos else None,
             key_overrides=self._overrides.working if self._overrides else None,
+            alt_repeat_keys=self._alt_repeats.working if self._alt_repeats else None,
+            leaders=self._leaders.working if self._leaders else None,
+            qmk_settings=self._qmk_settings_now(),
+            board_settings=self._board_settings_by_key(),
+            macro_names=self._macro_names(),
         )
+
+    # -- the parts of a backup that are not keycodes ------------------------------
+
+    def _qmk_settings_now(self) -> dict[int, int]:
+        if self._qmk is None:
+            return {}
+        return {qsid: self._qmk.get(qsid) for qsid in sorted(self._qmk.supported)}
+
+    def _menu_controls(self) -> list:
+        return self._keyboard.state.menu_controls if self._keyboard is not None else []
+
+    def _board_settings_by_key(self) -> dict:
+        """The board's settings by definition name; a colour as [hue, saturation]."""
+        from .protocol.menus import COLOUR, hue_saturation
+
+        if self._board is None:
+            return {}
+        out: dict = {}
+        for control in self._menu_controls():
+            value = self._board.get(control.slot)
+            out[control.key] = list(hue_saturation(value)) if control.kind == COLOUR else value
+        return out
+
+    def _apply_board_settings(self, settings: dict) -> int:
+        """Stage settings from a backup; names this firmware does not have are skipped."""
+        from .protocol.menus import COLOUR, colour_value
+
+        if self._board is None:
+            return 0
+        applied = 0
+        for control in self._menu_controls():
+            if control.key not in settings:
+                continue
+            value = settings[control.key]
+            try:
+                if control.kind == COLOUR:
+                    hue, saturation = value
+                    number = colour_value(int(hue), int(saturation))
+                else:
+                    number = max(control.minimum, min(int(value), control.maximum))
+            except (TypeError, ValueError):
+                continue
+            self._board.set(control.slot, number)
+            applied += 1
+        return applied
+
+    def _macro_names(self) -> dict[int, str]:
+        if self._labels is None:
+            return {}
+        return {
+            index: text
+            for (kind, index), text in self._labels.working_items()
+            if kind == Label.MACRO and text
+        }
+
+    def _set_macro_name(self, index: int, name: str) -> None:
+        if self._labels is not None:
+            self._labels.set((int(Label.MACRO), index), fit_label(name).strip())
 
     def _save_backup(self) -> None:
         if self._keyboard is None or self._changes is None:
@@ -1252,6 +1733,8 @@ class MainWindow(QMainWindow):
             (backup.tap_dance_objects(self._keycodes) if backup.tap_dances else [], self._tapdances),
             (backup.combo_objects(self._keycodes) if backup.combos else [], self._combos),
             (backup.key_override_objects(self._keycodes) if backup.key_overrides else [], self._overrides),
+            (backup.alt_repeat_objects(self._keycodes) if backup.alt_repeat_keys else [], self._alt_repeats),
+            (backup.leader_objects(self._keycodes) if backup.leaders else [], self._leaders),
         ):
             if buffer is None:
                 continue
@@ -1260,13 +1743,33 @@ class MainWindow(QMainWindow):
                     buffer.set(index, entry)
 
         if backup.layer_names:
-            self._layer_names.update(backup.layer_names)
+            for index, name in backup.layer_names.items():
+                self._set_layer_name(index, name)
+        for index, name in backup.macro_names.items():
+            self._set_macro_name(index, name)
+        if backup.board_settings:
+            self._apply_board_settings(backup.board_settings)
+        skipped_qmk = ""
+        if backup.qmk_settings and self._qmk is not None:
+            if _from_vial_firmware(backup):
+                # Vial firmware stored some of these in other units; applying them
+                # here would quietly change behaviour. Svalboard QMK files are fine.
+                skipped_qmk = " Its QMK settings come from Vial firmware and were not applied."
+            else:
+                for qsid, value in backup.qmk_settings.items():
+                    if qsid in self._qmk.supported:
+                        self._qmk.set(qsid, value)
         if backup.macro_notes and self._macro_notes is not None:
             self._macro_notes.update(backup.macro_notes)
         self._rebuild_pages()
         self._show_layer(self._current_layer())
+        unknown = backup.unknown_names(self._keycodes)
+        missing = (
+            f" Not on this keyboard, left empty: {', '.join(unknown)}." if unknown else ""
+        )
         self.statusBar().showMessage(
             f"Loaded {backup.describe()}. Nothing has been written yet."
+            f"{skipped_qmk}{missing}"
         )
 
     def _print_layers(self) -> None:
@@ -1332,9 +1835,11 @@ class MainWindow(QMainWindow):
         if self._keyboard is None or self._changes is None:
             for key, title in (
                 ("keymap", "Keymap and layers"), ("macros", "Macros"),
-                ("macronotes", "Macro notes"),
+                ("macronames", "Macro names"), ("macronotes", "Macro notes"),
                 ("tapdances", "Tap dances"), ("combos", "Combos"),
-                ("overrides", "Key overrides"),
+                ("overrides", "Key overrides"), ("altrepeat", "Alternate repeat"),
+                ("leaders", "Leader sequences"), ("qmk", "QMK settings"),
+                ("board", "Board settings and layer colours"),
             ):
                 categories.append(
                     Category(key, title, unavailable="no keyboard connected")
@@ -1364,12 +1869,52 @@ class MainWindow(QMainWindow):
                 Category("overrides", "Key overrides",
                          collect=lambda: self._current_backup().key_overrides,
                          apply=self._apply_overrides_payload),
+                Category("altrepeat", "Alternate repeat",
+                         collect=lambda: self._current_backup().alt_repeat_keys,
+                         apply=lambda payload: self._restore(alt_repeat_keys=list(payload))),
+                Category("leaders", "Leader sequences",
+                         collect=lambda: self._current_backup().leaders,
+                         apply=lambda payload: self._restore(leaders=list(payload))),
+                Category("qmk", "QMK settings",
+                         collect=lambda: {str(k): v for k, v in self._qmk_settings_now().items()},
+                         apply=self._apply_qmk_payload),
+                Category("board", "Board settings and layer colours",
+                         collect=self._board_settings_by_key,
+                         apply=self._apply_board_payload),
+                Category("macronames", "Macro names",
+                         collect=lambda: {str(k): v for k, v in self._macro_names().items()},
+                         apply=self._apply_macro_names_payload),
             ]
-        categories.append(
-            Category("layercolours", "Layer colours",
-                     unavailable="needs firmware with the Svalboard 0xEE extension")
-        )
         return categories
+
+    def _apply_qmk_payload(self, payload) -> int:
+        if self._qmk is None:
+            return 0
+        count = 0
+        for key, value in dict(payload).items():
+            try:
+                qsid, number = int(key), int(value)
+            except (TypeError, ValueError):
+                continue
+            if qsid in self._qmk.supported:
+                self._qmk.set(qsid, number)
+                count += 1
+        self._rebuild_pages()
+        return count
+
+    def _apply_board_payload(self, payload) -> int:
+        count = self._apply_board_settings(dict(payload))
+        self._rebuild_pages()
+        return count
+
+    def _apply_macro_names_payload(self, payload) -> int:
+        from .model.files import indexed
+
+        names = indexed(payload)
+        for index, name in names.items():
+            self._set_macro_name(index, name)
+        self._rebuild_pages()
+        return len(names)
 
     def _restore(self, **fields) -> int:
         from .model.files import Backup

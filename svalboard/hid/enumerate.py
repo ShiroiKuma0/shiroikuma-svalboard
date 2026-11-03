@@ -2,11 +2,11 @@
 # Copyright (C) 2026 白い熊
 """Discovery of the keyboard's HID interfaces, straight from sysfs.
 
-A Vial keyboard presents several HID interfaces and only one of them — QMK's raw HID,
-usage page 0xFF60 / usage 0x61 — accepts protocol commands. The Svalboard also exposes
-QMK's console on 0xFF31 / 0x74, which is the only way to read back its pointing-device
-state. Neither has a stable ``/dev/hidraw*`` number, so both are resolved by usage page
-every time rather than remembered.
+A Svalboard presents several HID interfaces and only one of them — Svalboard QMK's raw
+HID, usage page 0xFF61 / usage 0x62 — accepts protocol commands. (Stock QMK and Vial use
+0xFF60 / 0x61; the Svalboard firmware moved off it so generic tools leave it alone.) It
+also exposes QMK's console on 0xFF31 / 0x74. Neither has a stable ``/dev/hidraw*``
+number, so both are resolved by usage page every time rather than remembered.
 
 Everything here reads sysfs only, so it works without the udev rule and without opening
 the device. That matters: it lets the application tell "no keyboard attached" apart from
@@ -21,16 +21,20 @@ from pathlib import Path
 
 HIDRAW_CLASS = Path("/sys/class/hidraw")
 
-RAW_HID_USAGE_PAGE = 0xFF60
-RAW_HID_USAGE = 0x61
+RAW_HID_USAGE_PAGE = 0xFF61
+RAW_HID_USAGE = 0x62
+
+#: What a raw-HID report is when the descriptor does not say. Svalboard QMK uses 64;
+#: the size is read from the descriptor whenever it is there.
+DEFAULT_REPORT_LENGTH = 64
 
 CONSOLE_USAGE_PAGE = 0xFF31
 CONSOLE_USAGE = 0x74
 
-#: Vial brands its keyboards by USB serial rather than by product ID, so that
-#: self-built and variant firmware is still recognised. Matching this instead of
-#: 0x303A/0x4044 is deliberate.
-VIAL_SERIAL_MAGIC = "vial:f64c2b3c"
+#: Svalboard QMK brands its boards by USB serial rather than by product ID: the serial
+#: is this prefix and the board's own 16 hex digits (``sval:E4643015A712432B``). The
+#: product ID can be renamed by the owner, the prefix cannot, so this is what is matched.
+SERIAL_PREFIX = "sval:"
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,8 @@ class HidInterface:
     name: str
     usage_page: int | None
     usage: int | None
+    #: Bytes per input report, from the descriptor's Report Size × Report Count.
+    report_length: int = DEFAULT_REPORT_LENGTH
 
     @property
     def is_raw_hid(self) -> bool:
@@ -56,8 +62,8 @@ class HidInterface:
         return self.usage_page == CONSOLE_USAGE_PAGE and self.usage == CONSOLE_USAGE
 
     @property
-    def is_vial(self) -> bool:
-        return VIAL_SERIAL_MAGIC in self.serial
+    def is_svalboard(self) -> bool:
+        return self.serial.startswith(SERIAL_PREFIX)
 
     def describe(self) -> str:
         page = "?" if self.usage_page is None else f"0x{self.usage_page:04X}"
@@ -85,8 +91,27 @@ def _first_usage(descriptor: bytes) -> tuple[int | None, int | None]:
     interface, and it is more honest than matching the descriptor's leading bytes —
     a firmware is free to emit the same items in a different order.
     """
+    usage_page, usage, _length = _describe(descriptor)
+    return usage_page, usage
+
+
+def _report_length(descriptor: bytes) -> int:
+    """Bytes in the first Input report the descriptor declares."""
+    return _describe(descriptor)[2]
+
+
+def _describe(descriptor: bytes) -> tuple[int | None, int | None, int]:
+    """Usage page and usage of the application collection, and the input report size.
+
+    The usage pair comes from the items before the first Main item. The report size is
+    Report Size (bits) × Report Count at the first Input item, which is how a host is
+    meant to learn it: Svalboard QMK went from 32 to 64 bytes and says so only here.
+    """
     usage_page: int | None = None
     usage: int | None = None
+    report_size = report_count = 0
+    report_length = 0
+    collection_seen = False
     offset = 0
     size_of = (0, 1, 2, 4)
 
@@ -98,23 +123,32 @@ def _first_usage(descriptor: bytes) -> tuple[int | None, int | None]:
             offset += 3 + descriptor[offset + 1]
             continue
 
-        length = size_of[prefix & 0x03]
+        item_length = size_of[prefix & 0x03]
         tag, item_type = prefix >> 4, (prefix >> 2) & 0x03
-        data = descriptor[offset + 1 : offset + 1 + length]
-        if len(data) < length:
+        data = descriptor[offset + 1 : offset + 1 + item_length]
+        if len(data) < item_length:
             break
         value = int.from_bytes(data, "little") if data else 0
 
         if item_type == 1 and tag == 0x0:  # Global / Usage Page
-            usage_page = value
+            if not collection_seen:
+                usage_page = value
         elif item_type == 2 and tag == 0x0:  # Local / Usage
-            usage = value
-        elif item_type == 0:  # Main — the collection opens, locals are consumed
+            if not collection_seen:
+                usage = value
+        elif item_type == 1 and tag == 0x7:  # Global / Report Size, in bits
+            report_size = value
+        elif item_type == 1 and tag == 0x9:  # Global / Report Count
+            report_count = value
+        elif item_type == 0 and tag == 0x8:  # Main / Input — the report is complete
+            report_length = (report_size * report_count + 7) // 8
             break
+        elif item_type == 0:  # Main — the collection opens, locals are consumed
+            collection_seen = True
 
-        offset += 1 + length
+        offset += 1 + item_length
 
-    return usage_page, usage
+    return usage_page, usage, report_length or DEFAULT_REPORT_LENGTH
 
 
 def _read_interface(entry: Path) -> HidInterface | None:
@@ -133,7 +167,7 @@ def _read_interface(entry: Path) -> HidInterface | None:
     except ValueError:
         return None
 
-    usage_page, usage = _first_usage(descriptor)
+    usage_page, usage, report_length = _describe(descriptor)
     return HidInterface(
         node=Path("/dev") / entry.name,
         sysfs=entry.resolve(),
@@ -144,6 +178,7 @@ def _read_interface(entry: Path) -> HidInterface | None:
         name=uevent.get("HID_NAME", ""),
         usage_page=usage_page,
         usage=usage,
+        report_length=report_length,
     )
 
 
@@ -159,25 +194,25 @@ def iter_interfaces() -> list[HidInterface]:
     return found
 
 
-def find_raw_hid(serial_magic: str = VIAL_SERIAL_MAGIC) -> list[HidInterface]:
-    """Vial raw-HID interfaces, newest kernel node last.
+def find_raw_hid(serial_prefix: str = SERIAL_PREFIX) -> list[HidInterface]:
+    """Svalboard raw-HID interfaces, newest kernel node last.
 
-    Passing an empty ``serial_magic`` accepts any QMK raw-HID device, which is useful
-    when talking to a board running self-built firmware with a different serial.
+    Passing an empty ``serial_prefix`` accepts any device on the Svalboard usage page,
+    which is useful for a self-built firmware that drops the ``sval:`` serial.
     """
     return [
         interface
         for interface in iter_interfaces()
-        if interface.is_raw_hid and serial_magic in interface.serial
+        if interface.is_raw_hid and interface.serial.startswith(serial_prefix)
     ]
 
 
-def find_console(serial_magic: str = VIAL_SERIAL_MAGIC) -> list[HidInterface]:
+def find_console(serial_prefix: str = SERIAL_PREFIX) -> list[HidInterface]:
     """QMK console interfaces, used to read the Svalboard's pointing-device status."""
     return [
         interface
         for interface in iter_interfaces()
-        if interface.is_console and serial_magic in interface.serial
+        if interface.is_console and interface.serial.startswith(serial_prefix)
     ]
 
 
@@ -186,7 +221,7 @@ def access_problem(interface: HidInterface) -> str | None:
 
     Kept separate from opening so the UI can explain a missing udev rule instead of
     reporting a bare permission error, which is the single most common way a native
-    Vial tool fails on a fresh system.
+    keyboard tool fails on a fresh system.
     """
     node = interface.node
     if not node.exists():

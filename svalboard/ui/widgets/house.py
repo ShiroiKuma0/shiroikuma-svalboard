@@ -394,3 +394,12 @@ def button_row(
         button.clicked.connect(handler)
         row.addWidget(button)
     return container
+
+
+def intro_label(text: str, theme: Theme) -> QLabel:
+    """The paragraph under a page's heading that says what the feature is."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setContentsMargins(int(theme["row.indent"]), 0, 16, 4)
+    label.setVisible(bool(text))
+    return label

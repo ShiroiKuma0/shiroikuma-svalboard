@@ -187,16 +187,26 @@ def deserialize_buffer(data: bytes, count: int) -> list[Macro]:
     return macros[:count]
 
 
+def serialize_content(macros: list[Macro]) -> bytes:
+    """Every macro, each followed by its terminator, and nothing after the last one.
+
+    The firmware finds macro *n* by counting terminators from the start, so this is
+    all of the buffer that means anything; what lies beyond it is never read.
+    """
+    out = bytearray()
+    for macro in macros:
+        out.extend(serialize_macro(macro))
+        out.append(0x00)
+    return bytes(out)
+
+
 def serialize_buffer(macros: list[Macro], size: int) -> bytes:
     """Render every macro back into one buffer, zero-padded to ``size``.
 
     Raises when the macros no longer fit, because silently truncating would drop the
     tail of somebody's configuration.
     """
-    out = bytearray()
-    for macro in macros:
-        out.extend(serialize_macro(macro))
-        out.append(0x00)
+    out = serialize_content(macros)
     if len(out) > size:
         raise ValueError(
             f"The macros need {len(out)} bytes but the keyboard has room for {size}."

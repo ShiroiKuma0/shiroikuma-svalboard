@@ -22,13 +22,32 @@ Vial-GPU / vial-gui — https://github.com/vial-kb/vial-gui
     this work exercises the "or later" option to combine it with PyQt6 under
     GPL-3.0.
 
-vial-qmk / Svalboard firmware — https://github.com/svalboard/vial-qmk
+vial-qmk / earlier Svalboard firmware — https://github.com/svalboard/vial-qmk
     SPDX-License-Identifier: GPL-2.0-or-later
     Copyright (C) the QMK, Vial and Svalboard contributors
 
     Protocol constants, the Svalboard `0xEE` command channel, the Vial unlock
     sequence, matrix geometry and firmware capacity limits were read from this
     source and are reproduced here as interface facts.
+
+Svalboard QMK — https://github.com/svalboard/qmk
+    SPDX-License-Identifier: GPL-2.0-or-later
+    Copyright (C) Ira Cooper, the QMK and Svalboard contributors
+
+    The firmware the Svalboard runs today. Its client-ID wrapper, the Svalboard
+    (0xDF) command set and entry layouts, the VIA custom-value numbering, the
+    keyboard-definition format with its fragments and composition, and the
+    custom-keycode and high-macro numbering were read from
+    modules/svalboard/core and keyboards/svalboard and are reproduced in
+    `svalboard/hid/client.py`, `svalboard/protocol/` and
+    `svalboard/protocol/fragments.py` as interface facts.
+    The firmware-update session in `svalboard/protocol/updater.py` and the
+    file checks in `svalboard/protocol/firmware.py` follow the firmware's own
+    host tools, keyboards/svalboard/tools/sval_update.py and make_update.py
+    (GPL-2.0-or-later, Copyright 2026 Morgan Venable), and the protocol notes
+    at the top of keyboards/svalboard/updater/updater.c.
+    `tests/fixtures/sval.json` is a verbatim copy of
+    keyboards/svalboard/keymaps/sval/sval.json (commit 0e24e88).
 
 QMK Firmware — https://github.com/qmk/qmk_firmware
     SPDX-License-Identifier: GPL-2.0-or-later

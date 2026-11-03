@@ -56,8 +56,8 @@ def keycodes() -> KeycodeSet:
         (0x5203, "TO(3)"),  # left thumb super-south, layer 0
         (0x7700, "M0"),
         (0x7703, "M3"),
-        (0x7E00, "SV_LEFT_DPI_INC"),
-        (0x7E03, "SV_RIGHT_DPI_DEC"),
+        (0x7E40, "SV_LEFT_DPI_INC"),
+        (0x7E43, "SV_RIGHT_DPI_DEC"),
     ],
 )
 def test_names_match_the_hardware(keycodes: KeycodeSet, code: int, name: str) -> None:
@@ -73,7 +73,7 @@ def test_names_match_the_hardware(keycodes: KeycodeSet, code: int, name: str) ->
         (0x5203, KIND_LAYER),
         (0x7703, KIND_MACRO),
         (0x5700, KIND_TAP_DANCE),
-        (0x7E00, KIND_CUSTOM),
+        (0x7E40, KIND_CUSTOM),
         (UNSET, KIND_UNSET),
     ],
 )
@@ -131,7 +131,7 @@ def test_search_finds_by_name_label_and_description(keycodes: KeycodeSet) -> Non
 
 
 def test_custom_keycodes_carry_their_own_labels(keycodes: KeycodeSet) -> None:
-    info = keycodes.info(0x7E00)
+    info = keycodes.info(0x7E40)
     assert info.name == "SV_LEFT_DPI_INC"
     assert info.label == "Left\nDPI +"
     assert info.tooltip == "Increase left DPI"
@@ -213,6 +213,92 @@ def test_unnameable_modifier_combinations_still_read_correctly(
     assert info.name == "0x171E"
     assert info.kind == KIND_MASKED
     assert info.label == keycodes.info(0x001E).label
-    assert "RCtl+RSft+RAlt" in info.tooltip
+    assert "Meh (Right Ctrl+Shift+Alt) + 1:" in info.tooltip
     # And it survives a round trip through a file, which stores the name.
     assert keycodes.parse(info.name) == code
+
+
+def test_custom_keycodes_live_at_qk_user(keycodes: KeycodeSet) -> None:
+    """Svalboard QMK numbers its own keys from QK_USER, not Vial's QK_KB."""
+    assert keycodes.parse("SV_RIGHT_DPI_DEC") == 0x7E43
+    assert keycodes.parse("USER03") == 0x7E43
+    # A board with no custom keycodes still spells the range positionally.
+    assert KeycodeSet().name(0x7E45) == "USER05"
+
+
+def test_macros_past_127_use_the_high_block() -> None:
+    from svalboard.protocol.keycodes import macro_code, macro_index
+
+    keycodes = KeycodeSet(layers=16, macros=256, tap_dances=256)
+    assert keycodes.parse("M0") == 0x7700
+    assert keycodes.parse("M127") == 0x777F
+    assert keycodes.parse("M128") == 0x7680
+    assert keycodes.parse("M255") == 0x76FF
+    assert keycodes.name(0x7680) == "M128"
+    assert macro_index(macro_code(200)) == 200
+
+
+def test_keys_svalboard_qmk_adds_are_named() -> None:
+    """Keys the Vial-generated table leaves unnamed, at QMK 0.0.9's values."""
+    keycodes = KeycodeSet(layers=16, macros=256, tap_dances=256)
+    for name, code in (
+        ("QK_LEAD", 0x7C58), ("QK_LEADER", 0x7C58), ("STN_N1", 0x74C1),
+        ("STN_EU", 0x7515), ("QK_STENO_GEMINI", 0x751D), ("KC_LNG6", 0x95),
+        ("KC_INT7", 0x8D), ("RGB_M_TW", 0x7834), ("KO_TOGG", 0x7C5D),
+        ("OS_TOGG", 0x7C5C), ("MS_BTN8", 0xD8),
+    ):
+        assert keycodes.parse(name) == code, name
+    assert keycodes.name(0x7C58) == "QK_LEAD"
+    assert keycodes.info(0x74C1).label == "#1"
+    assert "steno" in keycodes.categories()
+    assert len(keycodes.category("steno")) == 55
+    quantum = {info.code for info in keycodes.category("quantum")}
+    assert {0x7C58, 0x7C7B} <= quantum  # Leader and Layer Lock are offered
+
+
+def test_persistent_default_layer_is_a_layer_operation() -> None:
+    keycodes = KeycodeSet(layers=16)
+    assert keycodes.parse("PDF(3)") == 0x52E3
+    assert keycodes.name(0x52E3) == "PDF(3)"
+    assert "power" in keycodes.info(0x52E3).tooltip
+
+
+def test_a_keyboard_layout_keeps_the_runtime_labels() -> None:
+    """Relabelling for a layout used to drop every label added at runtime."""
+    keycodes = KeycodeSet(custom_keycodes=[{"name": "SV_X", "shortName": "X key"}])
+    keycodes.apply_layout({"KC_Y": ("z", "Z")})
+    assert keycodes.info(0x7E40).label == "X key"
+    assert keycodes.info(0x7C58).label == "Leader"
+    assert keycodes.info(keycodes.parse("KC_Y")).label == "z"
+
+
+# -- every keycode explains itself ---------------------------------------------------
+
+
+def test_every_picker_key_has_a_description(keycodes: KeycodeSet) -> None:
+    """A bare name says nothing to someone who has not read QMK's sources."""
+    bare = [
+        info.name
+        for category in keycodes.categories()
+        for info in keycodes.category(category)
+        if info.tooltip == info.name or not info.tooltip
+    ]
+    assert bare == []
+
+
+def test_composed_keycodes_are_described_from_their_bits(keycodes: KeycodeSet) -> None:
+    mod_tap = keycodes.info(keycodes.parse("LCTL_T(KC_A)")).tooltip
+    assert mod_tap.startswith("Mod-tap: tap it for A; hold it for Left Ctrl.")
+    layer_tap = keycodes.info(keycodes.parse("LT2(KC_SPACE)")).tooltip
+    assert "layer 2" in layer_tap and layer_tap.startswith("Layer-tap")
+    held = keycodes.info(keycodes.parse("LCTL(KC_C)")).tooltip
+    assert held.startswith("Left Ctrl + C:")
+    hyper = keycodes.info(keycodes.parse("OSM(MOD_HYPR)")).tooltip
+    assert hyper.startswith("One-shot Hyper (Left Ctrl+Shift+Alt+Super)")
+
+
+def test_search_offers_only_the_layers_the_board_has() -> None:
+    small = KeycodeSet(layers=4)
+    names = [info.name for info in small.search("MO(", limit=200)]
+    assert "MO(3)" in names
+    assert "MO(4)" not in names and "MO(31)" not in names

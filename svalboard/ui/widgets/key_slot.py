@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from ...protocol.keycodes import KeycodeSet
 from ..theme import Theme
+from .explain import explainer
 from .house import themed_font
 from .keyboard_canvas import KIND_TINTS
 
@@ -80,7 +81,15 @@ class KeySlot(QWidget):
 
     # -- events ------------------------------------------------------------------
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802  (Qt naming)
+    def enterEvent(self, event) -> None:  # noqa: N802  (Qt naming)
+        explainer().hovered.emit(self._keycodes.info(self._code))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        explainer().hovered.emit(None)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self.armed.emit(self)
         super().mouseReleaseEvent(event)

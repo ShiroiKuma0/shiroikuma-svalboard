@@ -84,3 +84,33 @@ def test_a_dump_is_kept_and_the_chatter_counted() -> None:
     assert status.raw == REAL_DUMP
     assert status.keylog_lines == 3
     assert status.recognised
+
+
+#: Svalboard QMK's report, as output_keyboard_info in svalboard.c types it.
+SVAL_QMK_DUMP = [
+    "svalboard/either:sval @ x4.3.4",
+    "Left Ptr: Scroll yes, cpi: 800, Right Ptr: Scroll no, cpi: 800",
+    "Axis Scroll Lock: yes (is Mac: 0), Natural Scroll: no, Mouse Layer: yes "
+    "(left: yes, right: yes), Mouse Layer Timeout: -1 ms (-1 = none)",
+    "BOOST: hold[2,3,5]=0,0,0  tg[2,3,5]=0,1,0  mult=3",
+    "HW rev: B (flipfet), Scan timing: pre 45 us, post 5 us, Optical debounce: off",
+    "Settings were reset: storage could not be read. Reload your layout file.",
+]
+
+
+def test_the_svalboard_qmk_report_parses() -> None:
+    status = parse(SVAL_QMK_DUMP)
+    assert status.firmware == "x4.3.4"
+    assert (status.left_cpi, status.right_cpi) == (800, 800)
+    assert (status.left_scroll, status.right_scroll) == (True, False)
+    assert status.axis_scroll_lock is True
+    assert status.natural_scroll is False
+    assert status.mouse_layer is True
+    assert status.mouse_layer_timeout == -1
+    assert status.boost == 3
+    assert status.hw_revision == "B (flipfet)"
+    assert (status.scan_pre_us, status.scan_post_us) == (45, 5)
+    assert status.optical_debounce is False
+    assert status.warnings == [SVAL_QMK_DUMP[-1]]
+    summary = status.summary()
+    assert "no timeout" in summary and "boost ×3" in summary and "45/5 µs" in summary

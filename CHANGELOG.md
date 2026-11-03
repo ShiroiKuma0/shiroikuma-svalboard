@@ -1,5 +1,206 @@
 # Changelog
 
+## Unreleased
+
+### Svalboard QMK firmware
+
+The board was reflashed with Svalboard QMK, which is not Vial: a different USB serial, raw-HID
+usage page, report size and protocol, and a different numbering for its own keys. Version
+1.0.1+007 could not find the board at all. Everything below the interface was rebuilt for it;
+Vial support is gone.
+
+- **Finding the board**: by the `sval:` serial and usage page `0xFF61`/`0x62`, with the report
+  size (now 64 bytes) read from the HID descriptor. The `udev` rule matches the `sval:` serial.
+- **The client-ID wrapper** every request now travels in: an ID obtained with a random nonce,
+  renewed before its two-minute lease runs out, re-requested if the keyboard forgets it. Replies
+  go to every program with the keyboard open, so the app keeps only its own — it can run beside
+  an open KeyBard tab.
+- **The Svalboard protocol** for identity, the definition, QMK settings, the behaviour tables,
+  the macro buffer and names; VIA, wrapped, for the keymap and the board's settings.
+- **The board's own keys moved** to `0x7E40`, and macros 128–255 to `0x7680`. A key written
+  with the old numbering would have done nothing.
+- **The geometry is assembled** from the definition's fragments — finger and thumb clusters and
+  the choice stored for each position — with the thumb clusters seated as KeyBard draws them;
+  all 52 keys land where KeyBard puts them.
+- **256 of everything**: tap dances, combos, key overrides, alternate-repeat keys and leaders,
+  each read by asking the keyboard for the next entry in use rather than all 256, and each with
+  its enable bit honoured. Key-override layer masks are 32 bits. Macros are read only as far as
+  the last one ends and written only as far as they reach, out of a 100 KB buffer.
+- Connecting reads the whole board in under a second.
+
+### New pages
+
+- **Alternate repeat**: what the Alternate Repeat key sends after a given key, with the allowed
+  modifiers and options.
+- **Leaders**: sequences of up to five keys typed after Leader, each producing one keycode.
+- **Board settings**: each pointer's DPI and scroll mode, auto mouse with its timeout,
+  threshold and decay, natural scroll, axis lock, scan timing, idle power, and the sixteen layer
+  colours as hue and saturation with a preview swatch. Built from the menus in the keyboard's
+  definition; groups that apply only under a condition appear and disappear as values change.
+  Written with everything else, then saved once.
+- The entry pages list the slots in use and three spare ones instead of every empty slot.
+
+### Names on the board
+
+- **Layer names are stored on the keyboard** (16 bytes of UTF-8 each) and written with the other
+  changes; a longer name is trimmed without splitting a character, and the status bar says so.
+- **Macros have a name field**, stored on the keyboard, above the note that stays on this
+  computer. The macro list shows the name, or the note's first line.
+
+### Backups
+
+- **Macros in KeyBard `.kbi` files were silently dropped on load** — every one. KeyBard stores
+  them as `{"mid": n, "actions": [...]}` objects and only bare action lists were read. Both
+  shapes are read now, placed by their own index, and `.kbi` files are written in KeyBard's
+  shape so they open there too.
+- **Positional custom keys are read through the file's own list.** KeyBard writes `USER09` and
+  keeps the list that says what slot 9 was; on the new firmware slot 9 is Axis Scroll Lock, so the
+  Achordion toggle in an old backup would have turned into it. It now comes back empty, and the
+  status bar names every key the keyboard no longer has.
+- **Backups carry everything**: alternate-repeat keys and leaders, QMK settings (under
+  `settings`, as KeyBard writes them), board settings by name (`id_left_dpi`, colours as
+  `[hue, saturation]`), and macro names (`cosmetic.macros`). QMK settings from a Vial-firmware
+  backup are not applied, because some changed units.
+- **The summary counted every slot as used** — "50 tap dances, 50 combos" for a backup with
+  none — because an index or a tapping term was taken for a keycode. It counts keycodes now.
+- Empty key-override slots from KeyBard, which carry all layers and options 7, no longer count
+  as changes when restored.
+- **Export / Import** gains categories for alternate repeat, leaders, QMK settings, board settings
+  and layer colours, and macro names.
+
+### Output Status
+
+- The new firmware **types** its status report as keystrokes rather than printing it to the
+  console, so “Read” on the Svalboard page now opens a focused box for it to type into and
+  closes once the typing stops. The parser reads the new report — axis scroll lock, natural
+  scroll, the mouse layer and its timeout, boost, hardware revision, scan timing, debounce, and the
+  firmware's own warnings — as well as the old one.
+
+### Everything KeyBard offers
+
+Checked against Svalboard's KeyBard and its documentation, key by key and setting by setting.
+
+- **Keys that had no name**: steno (55 keys, in a new **steno** tab — the firmware speaks
+  GeminiPR), **Leader**, the language and international keys LANG 3–9 and INT 6–9, RGB
+  twinkle, mouse buttons 6–8, the one-shot and key-override switches, the Magic toggles,
+  and the remaining system keys. Keys whose feature the Svalboard firmware leaves out (audio,
+  autocorrect, dynamic tapping term) are offered as KeyBard offers them, and say so.
+- **PDF — persistent default layer** — joins the layer keys: it makes a layer the default and
+  saves it.
+- **Layer Lock, Repeat and Alt Repeat** are in the quantum tab with descriptions; Layer Lock was
+  in no tab at all.
+- **Make the default layer** from the layer strip's right-click menu, written to the keyboard;
+  the default layer is marked ⌂.
+- **QMK settings**: Leader Timeout and Per-key timing; every setting carries a description and
+  the range the firmware actually accepts (tapping toggle 0–15, mouse-key delays up to 2550,
+  intervals up to 255…).
+- **Layer-light brightness** on the Board settings page, beside the colours.
+- **The Svalboard page** gains **Board** — the keyboard's own name (kept in flash apart from
+  its settings, so firmware updates keep it), its serial, the firmware version with **Update…**,
+  and Restart — and **Clusters** — which cluster is fitted at each finger, with
+  the Default, 6-key and Fang presets, and the pointing module each hand detected. A change is
+  saved at once and the board is redrawn.
+- The Svalboard keys' descriptions add what Svalboard's documentation says — that Scroll Toggle
+  Hold is Drag Scroll, that Fix Drift recalibrates a TrackPoint, how the tri-layer keys pair.
+- Key positions are described by finger — "layer 3, left index centre" — not "cluster 1".
+
+### Firmware updates, from the app
+
+The Svalboard page's **Firmware** row says when a newer Svalboard QMK release is out, and
+**Update…** installs one — on both halves, over the USB cable, with no BOOTSEL mode and no
+dragging files. It uses the keyboard's own updater, as KeyBard does, following the host tool the
+firmware ships (`keyboards/svalboard/tools/sval_update.py`).
+
+- **Releases come from GitHub** (`svalboard/qmk`), newest stable first, with their notes shown
+  and a link to the release page; **Show test builds** adds the `x…` pre-releases. A release is
+  downloaded once and kept in “~/.cache/shiroikuma-svalboard/firmware/”. A firmware file on disk
+  can be installed instead.
+- **Only the two-half file is taken.** The per-half files say why they install only by hand.
+  The file's manifest, SHA-512 and layout are checked before anything is sent, and both halves
+  are asked whether they would accept it — storage format, size, release floor — so a refusal
+  comes before the first byte, not between the halves.
+- **Nothing is erased without the key chord.** The keyboard shows the manifest it was given and
+  waits for Index South + Middle South held for a second on the half with USB; the dialog says
+  which keys those are and shows the manifest hash. On updater protocol 4 one chord approves both
+  halves; on protocol 3 it is asked twice.
+- The half without USB goes first, relayed over the split cable and checked again by that half;
+  then the half with USB. Progress is shown throughout. **Cancel** works until the first half
+  starts writing, and aborts the board's session cleanly.
+- The client ID is renewed every 50 s and the update moved to it, so a long transfer never
+  outlives its lease.
+- After the restart the program waits for the board, confirms that both halves report the new
+  release and recognise each other, and reads the board afresh. The keymap and every setting are
+  kept: an update does not touch them.
+
+Checked on the board with a dry run — manifest, second manifest, ARM, the hashes compared, then
+ABORT without the chord — and in full against a simulated board.
+
+### The Svalboard docs, offline, in a Help tab
+
+- **A Help tab** (also F1) with the whole of docs.svalboard.com — quickstart, hardware care,
+  cleaning and repairs, the build guide, firmware, Keybard and Vial — and the firmware's own
+  Markdown notes from GitHub (`svalboard/qmk`: the native touchpad, the TPS43 on glass, settings
+  storage, the protocol; and the open trackball). The site's sidebar is the navigation; links
+  between pages work offline, links elsewhere open in the browser.
+- **Pictures for a black page**: of the four renderings of every drawing, the dark line one;
+  of the light and dark screenshots, the dark. Each is drawn at its own size or the page's
+  width, whichever is smaller. The one clip is downloaded and plays in the system's player.
+- **Search** lists the pages that mention every word, most mentions first; Enter steps through
+  them on the open page. Back and forward (also Alt+arrows and the mouse's side buttons).
+- **Update docs** fetches what changed, from the app: the site's sitemap brings pages added on
+  the web, a GitHub directory brings new files, and a file whose hash has not moved is not
+  fetched again. A failure leaves the copy as it was. A `sources.json` beside the copy can add
+  or move a source without a new build.
+- Nothing of the docs ships in the package — the site carries no licence to pass it on. The
+  first **Download docs** fetches about 18 MB into “~/.local/share/shiroikuma-svalboard/docs/”.
+
+### Touchpad settings, and what each half has fitted
+
+- **A Touchpad section on Board settings**, on firmware that has it (v4.3.4 does): tap to
+  click, two-finger tap to right-click, press and hold to drag with its hold time, the dead
+  zone, the tap time and the two-finger scroll distance — each picked from the values the
+  firmware accepts, and the touchpad mode switch on firmware that offers it. They apply while
+  the pads act as a mouse; in touchpad mode the computer's own settings decide.
+- **Pointing modules on the Svalboard page**: what each half finds on its pointing connector —
+  which trackball sensor, a touchpad, a TrackPoint, or nothing — whether its driver runs, and
+  whether the computer has the pad as a touchpad. A half that finds nothing says how it
+  searches and what to check; **Look again** reads the report anew after a replug.
+
+### Every key explains itself
+
+- **A line under the search box says what the key under the pointer does** — on the board, in
+  the picker, or in any page's key field — and, with the pointer elsewhere, what the key being
+  edited does. Tooltips still appear, but nothing has to be waited for any more.
+- **Every keycode the picker offers has a description.** Letters, digits, punctuation (with
+  what Shift gives), the modifiers, F13–F24, the editing keys, None and Transparent had only
+  their names.
+- **Composed keycodes are described from their bits**: `LCTL_T(KC_A)` reads “Mod-tap: tap it
+  for A; hold it for Left Ctrl…”, `LT2(KC_SPACE)` as a layer-tap, `MEH(KC_A)` names Meh as
+  Left Ctrl+Shift+Alt, and every one-shot modifier says what one-shot means. The layer keys,
+  macros and tap dances say what they do and where they are defined.
+- **Each feature page opens with what the feature is**: macros, tap dances, combos, key
+  overrides, alternate repeat and leaders.
+- Search no longer offers layers the board does not have (`MO(16)`–`MO(31)` on a 16-layer
+  board).
+
+### Fixed along the way
+
+- **One QMK setting was always missing.** The firmware lists its settings 27 at a time and pads
+  a full reply with `0xFFFF`; that padding was taken for the end of the list, so Per-key timing
+  read as "not built into this firmware" and was left out of backups.
+- **Keys lost their labels after a keyboard layout was chosen** — the Svalboard keys showed
+  `SV_SNIPER_2` instead of "Sniper 2x". Relabelling started from the static table and threw
+  away every label added at runtime.
+- Board values are keyed by channel as well as id: layer-light brightness (channel 2, id 1)
+  was read as left scroll mode (channel 0, id 1).
+- The Svalboard page could be wider than the window: each key's row used its whole description as
+  an unwrapped title. The title is the key's short name now, with the description wrapped below.
+
+### Diagnostics
+
+- `python3 -m svalboard.probe` speaks the new protocol and also reports the geometry, the client
+  ID, storage warnings, and how much of every table and of the macro buffer is used.
+
 ## 1.0.1+007 — 2026-10-03
 
 ### Macros have notes

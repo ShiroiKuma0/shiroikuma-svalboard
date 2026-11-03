@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 白い熊
-"""Raw-HID transport: one 32-byte request, one 32-byte reply, one at a time.
+"""Raw-HID transport: one request report, one reply report, one at a time.
 
-The VIA/Vial protocol carries no sequence numbers — a reply is simply the next report
-that arrives. The only way to keep that honest is to allow exactly one exchange in
-flight, so every method here funnels through a single lock. KeyBard does not do this,
-and a dropped report deadlocks it; a timeout here surfaces as an exception instead.
+Reports are as long as the interface's descriptor says — 64 bytes on Svalboard QMK,
+32 on stock QMK — and that is read from the descriptor rather than assumed.
+
+Replies are not addressed. Every program that has the interface open sees every report
+the keyboard sends, so a reply is only "ours" if a validator says so; the client-ID
+session in :mod:`svalboard.hid.client` supplies that validator. Exactly one exchange is
+in flight at a time, so every method funnels through a single lock, and a lost reply
+surfaces as a timeout rather than a deadlock.
 
 On Linux, hidraw wants the report ID as the first byte of every write even when the
-device declares no numbered reports, so a request goes out as 33 bytes: ``0x00`` and
-then the 32-byte payload. Replies come back as the bare 32 bytes.
+device declares no numbered reports, so a request goes out one byte longer than the
+report: ``0x00`` and then the payload. Replies come back as the bare report.
 """
 
 from __future__ import annotations
@@ -23,8 +27,7 @@ from collections.abc import Callable, Iterable
 
 from .enumerate import HidInterface, access_problem, find_raw_hid
 
-#: Every raw-HID report is exactly this long, in both directions. The firmware drops
-#: anything else on the floor: ``if (length != VIAL_RAW_EPSIZE) return;``
+#: Stock QMK's report length, used only when an interface does not say otherwise.
 REPORT_LENGTH = 32
 
 DEFAULT_TIMEOUT = 0.5
@@ -38,6 +41,13 @@ ExchangeHook = Callable[[bytes, bytes], None]
 #: share the interface with chatter. Returning False makes the transport keep reading
 #: until the deadline rather than accepting the wrong report.
 Validator = Callable[[bytes], bool]
+
+
+#: What to say when nothing on the bus looks like a Svalboard.
+NOT_FOUND = (
+    "No Svalboard found. Check that it is plugged in and runs Svalboard QMK firmware "
+    "(USB serial starting “sval:”, raw HID on usage page 0xFF61)."
+)
 
 
 class TransportError(Exception):
@@ -72,6 +82,9 @@ class RawHidTransport:
         on_exchange: ExchangeHook | None = None,
     ) -> None:
         self.interface = interface
+        #: Every report is exactly this long, in both directions; the firmware drops
+        #: anything else on the floor.
+        self.report_length = int(getattr(interface, "report_length", 0) or REPORT_LENGTH)
         self.timeout = timeout
         self.retries = retries
         self.on_exchange = on_exchange
@@ -126,7 +139,7 @@ class RawHidTransport:
         timeout: float | None = None,
         retries: int | None = None,
     ) -> bytes:
-        """Send one report and return the reply, padding the request to 32 bytes."""
+        """Send one report and return the reply, padding the request to a full report."""
         request = self._frame(payload)
         deadline = self.timeout if timeout is None else timeout
         attempts = (self.retries if retries is None else retries) + 1
@@ -155,14 +168,13 @@ class RawHidTransport:
 
     # -- internals ---------------------------------------------------------------
 
-    @staticmethod
-    def _frame(payload: Iterable[int] | bytes) -> bytes:
+    def _frame(self, payload: Iterable[int] | bytes) -> bytes:
         data = bytes(payload)
-        if len(data) > REPORT_LENGTH:
+        if len(data) > self.report_length:
             raise ValueError(
-                f"A raw-HID request is at most {REPORT_LENGTH} bytes; got {len(data)}."
+                f"A raw-HID request is at most {self.report_length} bytes; got {len(data)}."
             )
-        return data.ljust(REPORT_LENGTH, b"\x00")
+        return data.ljust(self.report_length, b"\x00")
 
     def _write(self, request: bytes) -> None:
         assert self._fd is not None
@@ -191,7 +203,7 @@ class RawHidTransport:
             remaining -= time.monotonic() - started
 
             try:
-                response = os.read(self._fd, REPORT_LENGTH)
+                response = os.read(self._fd, self.report_length)
             except OSError as exc:
                 if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                     continue
@@ -199,7 +211,7 @@ class RawHidTransport:
 
             if not response:
                 continue
-            response = response.ljust(REPORT_LENGTH, b"\x00")
+            response = response.ljust(self.report_length, b"\x00")
             if validate is None or validate(response):
                 return response
             # Not ours — keep waiting rather than returning someone else's report.
@@ -230,13 +242,10 @@ def open_keyboard(
     """Open the one attached Svalboard, or explain precisely why that is not possible."""
     interfaces = find_raw_hid()
     if not interfaces:
-        raise DeviceGone(
-            "No Vial keyboard found. Check that the Svalboard is plugged in and that "
-            "its raw-HID interface (usage page 0xFF60) is present."
-        )
+        raise DeviceGone(NOT_FOUND)
     if len(interfaces) > 1:
         nodes = ", ".join(str(i.node) for i in interfaces)
-        raise TransportError(f"More than one Vial keyboard is attached: {nodes}.")
+        raise TransportError(f"More than one Svalboard is attached: {nodes}.")
     transport = RawHidTransport(
         interfaces[0], timeout=timeout, retries=retries, on_exchange=on_exchange
     )

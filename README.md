@@ -15,16 +15,20 @@ open on another machine just to move a key. Built for KDE Plasma on Wayland.
 
 ---
 
-The Svalboard is configured through [KeyBard](https://captdeaf.github.io/keybard/), a WebHID
+The Svalboard is configured through [KeyBard](https://next.keybard.svalboard.com/), a WebHID
 single-page app that runs only in Chromium-family browsers. This program replaces it with a
-desktop application that speaks the same Vial protocol to the same hardware, and adds the things
-a native program can do that a web page cannot.
+desktop application that speaks the same protocol to the same hardware — the board's own
+[Svalboard QMK](https://github.com/svalboard/qmk) firmware — and adds the things a native program
+can do that a web page cannot. It can stay open beside a KeyBard tab: every request carries the
+firmware's client ID, so neither program takes the other's replies.
 
 ## ⌨️ The board draws itself
 
-The layout comes from the keyboard's own definition — the compressed KLE geometry it hands over
-on connect — so nothing about the Svalboard's eight finger clusters and two thumb clusters is
-hard-coded. A firmware with a different matrix simply draws differently.
+The layout comes from the keyboard's own definition, handed over on connect. Svalboard QMK
+describes the board as pieces — a 5-key or 6-key finger cluster, each thumb cluster — and which
+piece sits at each position; the program assembles them from the choices the keyboard stores and
+seats the thumb clusters under the gap between the index fingers, exactly where KeyBard draws
+them. Nothing about the eight finger clusters and two thumb clusters is hard-coded.
 
 Keys are never filled with colour: every key stays black with a yellow label, and state lives in
 the border and a corner marker. A composite keycode shows its held half above its tapped one, so
@@ -36,7 +40,11 @@ allows it — no scrollbars appear at all.
 
 ## 🔍 Search across every keycode
 
-Roughly 1,600 keycodes sit in a dozen categories. Search ignores the selected category on
+Over 1,500 keycodes sit in a dozen categories — every one KeyBard offers, steno and Leader
+included, each with a description — even a plain letter, and a composed key such as
+`LCTL_T(KC_A)` in words. Whatever key the pointer rests on, on the board, in the picker or in a
+page's key field, is explained in a line under the search box, and each feature page opens with
+what that feature is. Search ignores the selected category on
 purpose — not knowing which one a keycode lives in is the entire reason to search. The keycode
 table is generated from vial-gui rather than transcribed, because one wrong value silently writes
 the wrong key.
@@ -57,19 +65,21 @@ Super are checkboxes on the key as it stands, with a switch for the right-hand s
 only 18 of the 30 combinations; the other 12 are real QMK keycodes that other tools show as bare
 hex, and here they are described from their bits.
 
-## 🧩 Macros, tap dances, combos, key overrides
+## 🧩 Macros, tap dances, combos, key overrides, alternate repeat, leaders
 
-All four, with the web configurator's best idea kept: “assign and edit” claims the first free
-slot, binds it to the selected key, and opens its editor.
+All six, 256 slots of each, with the web configurator's best idea kept: “assign and edit” claims
+the first free slot, binds it to the selected key, and opens its editor. Each page lists the
+slots in use and a few spare ones rather than 256 rows, and the keyboard is asked only for the
+entries it holds, so connecting stays quick.
 
-Macros are accounted for honestly. They share one 62 KB buffer, so the editor shows how much of
+Macros are accounted for honestly. They share one 100 KB buffer, so the editor shows how much of
 it the whole set needs, any change counts as one write rather than many, and writing is **refused**
-when the set no longer fits — silently truncating would drop the tail of a configuration.
+when the set no longer fits — silently truncating would drop the tail of a configuration. Only the
+part of the buffer the macros occupy is ever read or written.
 
-Every macro can carry a **note** saying what it does, and the note's first line is what the macro
-list shows — so the macros that type “ and ” are listed as “ and ”, not as `201c` and `201d`. The
-keyboard has no room for notes, so they are kept on the computer per keyboard, saved as they are
-typed, and carried in backups and exports beside the macros themselves.
+Every macro can carry a **name**, stored on the keyboard so it goes wherever the board goes, and
+a longer **note**, kept on this computer. The list shows the name, or the note's first line — so
+the macros that type “ and ” are listed as “ and ”, not as `201c` and `201d`.
 
 ## ⚙️ QMK settings that tell the truth
 
@@ -77,14 +87,50 @@ The keyboard is asked which settings it carries, and the answer is honoured. A f
 without a feature shows that setting greyed with the reason, instead of offering a control that
 would do nothing.
 
-## 🖱️ The Svalboard panel
+## 🖱️ Board settings and the Svalboard panel
 
-Each `SV_*` keycode is listed with where it is currently bound, described by cluster and
-direction rather than as matrix coordinates.
+**Board settings** has everything the keyboard stores about itself: each pointer's DPI and scroll
+mode, auto mouse and its timings, natural scroll and axis lock, scan timing and idle power, and
+the sixteen layer colours. The page is built from the menus in the keyboard's own definition, so
+a firmware that adds a setting gets a control for it unchanged, and groups that only apply under
+a condition — the auto-mouse timings while auto mouse is on — follow the values as they are
+edited.
 
-Live pointing state — DPI, which side scrolls, the auto-mouse timer — is **not on the wire at
-all**; the firmware keeps it but exposes only layer colours. It can be read by pressing the
-Output Status key while the application listens to the QMK console, which nothing else does.
+The **Svalboard** panel lists each `SV_*` keycode with where it is bound, by cluster and
+direction rather than matrix coordinates. It also reads what the firmware is doing right now:
+the Output Status key *types* its report as keystrokes, so the panel opens a box for it to type
+into and reads the report back — boost, the live mouse layer, scan timing.
+
+**Layer names** are stored on the keyboard too, 16 bytes each, so they travel with the board,
+and any layer can be made the **default** from its right-click menu.
+
+The panel also holds the **board** itself — its name as the computer shows it, its serial, the
+firmware version, Restart — and its **clusters**: which finger has a 5-key or a 6-key cluster,
+with Svalboard's Default, 6-key and Fang presets, and which pointing module each hand detected.
+
+## 🖲️ Touchpad and pointing modules
+
+The Svalboard page shows what each half has on its pointing connector — trackball, touchpad,
+TrackPoint, or nothing at all — and whether it runs, so a loose cable is told apart from a
+software problem. Board settings gains the touchpad's own taps, press-and-hold, dead zone, tap
+time and scroll distance, which the keyboard's definition does not list.
+
+## 📖 The Svalboard docs, offline
+
+A Help tab (F1) carries the whole of [docs.svalboard.com](https://docs.svalboard.com) — setup,
+hardware care and repairs, the build guide, firmware, Keybard — and the firmware's own notes
+from the Svalboard repositories on GitHub, laid out in the site's own sidebar and searchable.
+**Update docs** brings the copy up to date from inside the app, new pages included; no new
+build is needed when the docs change. The docs are downloaded on request, not shipped: about
+18 MB into “`~/.local/share/shiroikuma-svalboard/docs/`”.
+
+## ⬆️ Firmware updates without BOOTSEL
+
+The app notices when Svalboard QMK publishes a newer release on GitHub, shows its notes, and
+installs it on **both halves over the USB cable** with the keyboard's own updater — no RESET
+double-tap, no dragging files onto a drive. The keyboard guards it: nothing is erased until you
+hold a key chord on it, the image is staged and hashed before it replaces anything, and your
+keymap and settings are kept. Test builds and firmware files on disk work too.
 
 ## 🔬 A key tester that works on Wayland
 
@@ -103,9 +149,13 @@ the keyboard is unchanged.
 ## 💾 Backups that survive
 
 `.kbi` for whole-keyboard backups, `.vil` for Vial, and `keymap_all.h` for baking a layout into
-firmware so it survives a chip erase. Keycodes are stored as names, so a backup survives firmware
-whose numbering has shifted, and sections this version does not model are carried through
-untouched rather than dropped. Layers can also be written to a printable sheet, drawn in the
+firmware so it survives a chip erase. A `.kbi` holds everything: the keymap, all six kinds of
+entry, QMK settings, board settings, and the names. Keycodes are stored as names, so a backup
+survives firmware whose numbering has shifted — and a KeyBard file that names the Svalboard's
+own keys by position (`USER09`) is read through the list it carries, so a key the new firmware
+dropped comes back empty and named, never as whatever now holds its slot. QMK settings taken
+from Vial firmware are not applied, since some of them changed units. Sections this version
+does not model are carried through untouched rather than dropped. Layers can also be written to a printable sheet, drawn in the
 same colours as the application — yellow on black by default — on screen and on paper alike.
 
 ## 🐻 白い熊 Svalboard UI
@@ -124,7 +174,8 @@ ZIP-of-JSON format.
 sudo dpkg -i shiroikuma-svalboard_1.0.1+005_all.deb
 ```
 
-The package installs a `udev` rule and applies it, so the keyboard does not need replugging.
+The package installs a `udev` rule and applies it, so the keyboard does not need replugging. It
+matches any Svalboard by its `sval:` serial.
 
 The rule is named `59-svalboard.rules`, and the prefix is load-bearing:
 `/usr/lib/udev/rules.d/73-seat-late.rules` is what applies the `uaccess` ACL, so a rule sorting
@@ -136,19 +187,19 @@ supports, without writing anything: `python3 -m svalboard.probe`.
 
 Requires Python 3.12 and PyQt6, both present in Tuxedo OS and Ubuntu 24.04.
 
-## Known limits — firmware, not omissions
+## Firmware
 
-- **Layer colours** need a `vial-qmk` build carrying the Svalboard `0xEE` extension. Firmware
-  `v24.10.24` predates it, and answers every `0xEE` command exactly as it answers an unknown one.
-- **Writing** DPI, scroll side and auto-mouse would need a firmware patch. Those values live in
-  the firmware's persisted structure and are not exposed on the wire; they can be read, but only
-  through the console.
+This version talks to **Svalboard QMK** — Svalboard protocol 3, VIA protocol 13. Earlier Vial-based firmware (`vial-qmk`, serial `vial:…`) is no longer supported;
+keep version `1.0.1+007` for a board still running it.
+
+- **Output Status** is typed as keystrokes in US key positions, so on a computer set to another
+  layout its digits and punctuation come out changed. The panel shows what arrived either way.
 
 ## Licence
 
 GPL-3.0-or-later.
 
-The Vial and VIA protocol work derives from [vial-gui](https://github.com/vial-kb/vial-gui) and
-[vial-qmk](https://github.com/svalboard/vial-qmk), both GPL-2.0-or-later; `NOTICE` records what
-came from where. KeyBard carries no licence file, so no code from it is used here — it was read
+The protocol work derives from [Svalboard QMK](https://github.com/svalboard/qmk) and QMK, and the
+keycode table from [vial-gui](https://github.com/vial-kb/vial-gui), all GPL-2.0-or-later;
+`NOTICE` records what came from where. KeyBard carries no licence file, so no code from it is used here — it was read
 as a description of observable behaviour and wire formats, which are facts about the hardware.

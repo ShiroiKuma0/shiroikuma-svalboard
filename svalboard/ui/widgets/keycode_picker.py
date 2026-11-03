@@ -9,6 +9,8 @@ across every name, label and description at once, and it is the first thing focu
 
 from __future__ import annotations
 
+import html
+
 from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QFontMetricsF
 from PyQt6.QtWidgets import (
@@ -25,6 +27,7 @@ from PyQt6.QtWidgets import (
 
 from ...protocol.keycodes import KIND_TEMPLATE, KeycodeInfo, KeycodeSet
 from ..theme import Theme
+from .explain import explainer
 from .house import PillButton, themed_font
 from .keyboard_canvas import KIND_TINTS, split_label
 
@@ -64,11 +67,13 @@ class KeycodeButton(QWidget):
     def enterEvent(self, event) -> None:  # noqa: N802  (Qt naming)
         self._hovered = True
         self.update()
+        explainer().hovered.emit(self._info)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
         self.update()
+        explainer().hovered.emit(None)
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -217,6 +222,16 @@ class KeycodePicker(QWidget):
         banner.addWidget(self.compose_cancel)
         self.compose_bar.hide()
 
+        # What the key under the pointer does — on the board, in this grid or in any
+        # page's key field — or, with the pointer elsewhere, the key being edited.
+        # Two lines are always reserved, so the grid does not jump as it changes.
+        self._resting = None
+        self.explanation = QLabel()
+        self.explanation.setWordWrap(True)
+        self.explanation.setTextFormat(Qt.TextFormat.RichText)
+        self.explanation.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        explainer().hovered.connect(self._explain)
+
         self._grid_host = QWidget()
         self._grid = QGridLayout(self._grid_host)
         self._grid.setContentsMargins(0, 0, 0, 0)
@@ -233,9 +248,44 @@ class KeycodePicker(QWidget):
         column.setSpacing(6)
         column.addLayout(controls)
         column.addWidget(self.compose_bar)
+        column.addWidget(self.explanation)
         column.addWidget(scroll, 1)
 
         theme.changed.connect(self._refresh)
+        theme.changed.connect(self._restyle_explanation)
+        self._restyle_explanation()
+
+    # -- the explanation line ------------------------------------------------------
+
+    HINT = (
+        "Point at any key — on the board, here, or in a page’s key field — to read "
+        "what it does."
+    )
+
+    def _restyle_explanation(self) -> None:
+        # Measured after polishing, so the stylesheet's font is the one counted.
+        self.explanation.ensurePolished()
+        lines = 2 * self.explanation.fontMetrics().lineSpacing()
+        self.explanation.setFixedHeight(lines + 6)
+        self._explain(None)
+
+    def set_resting(self, info: KeycodeInfo | None) -> None:
+        """The key being edited, explained whenever the pointer is on no key."""
+        self._resting = info
+        self._explain(None)
+
+    def _explain(self, info: KeycodeInfo | None) -> None:
+        shown = info if info is not None else self._resting
+        dim = self._theme.css("row.description.colour")
+        if shown is None:
+            self.explanation.setText(
+                f'<span style="color:{dim}">{html.escape(self.HINT)}</span>'
+            )
+            return
+        name = html.escape(shown.name)
+        text = shown.tooltip if shown.tooltip != shown.name else ""
+        body = f' — <span style="color:{dim}">{html.escape(text)}</span>' if text else ""
+        self.explanation.setText(f"<b>{name}</b>{body}")
 
     # -- data --------------------------------------------------------------------
 
@@ -404,11 +454,11 @@ class KeycodePicker(QWidget):
                 for qmk_id in self._custom_names
             ]
         if name == "Layers":
-            # LT comes last because it is the only one of the seven that asks a
+            # LT comes last because it is the only one of the eight that asks a
             # second question, and because the plain operations are the common case.
             return [
                 self._keycodes.info(self._keycodes.parse(f"{prefix}({layer})"))
-                for prefix in ("MO", "TO", "DF", "TG", "OSL", "TT")
+                for prefix in ("MO", "TO", "DF", "PDF", "TG", "OSL", "TT")
                 for layer in range(self._keycodes.layers)
             ] + self._keycodes.layer_taps()
         if name == "Macros":
@@ -469,7 +519,8 @@ class KeycodePicker(QWidget):
             margins.top()
             + margins.bottom()
             + controls
-            + self.layout().spacing()
+            + self.explanation.height()
+            + 2 * self.layout().spacing()
             + rows * unit
             + (rows - 1) * spacing
         )

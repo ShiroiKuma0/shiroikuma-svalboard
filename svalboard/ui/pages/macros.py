@@ -7,9 +7,11 @@ of fields, so each action is a row that can be moved, edited or removed. The hea
 carries the shared buffer's remaining space, because macros compete for it — one long
 macro can leave no room for the rest, and that is worth seeing before writing.
 
-Above the actions sits the macro's note, kept on this computer rather than the
-keyboard; its first line is what the list shows, so “ and ” read as themselves
-instead of as "201c" and "201d".
+Above the actions sit two descriptions. The name — up to 16 bytes — is stored on the
+keyboard itself, so it travels with the board to any computer and any configurator.
+The note is longer and kept on this computer only. The list shows the name, or the
+note's first line when there is no name, so “ and ” read as themselves instead of as
+"201c" and "201d".
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from ...model.notes import MacroNotes, headline
 from ...protocol.keycodes import KeycodeSet
 from ...protocol.macros import Action, Macro
 from ..theme import Theme
-from ..widgets.house import Heading, PillButton
+from ..widgets.house import Heading, PillButton, intro_label
 from ..widgets.key_slot import KeySlot
 
 ACTION_KINDS = (("Text", "text"), ("Tap", "tap"), ("Hold", "down"), ("Release", "up"),
@@ -77,11 +79,21 @@ class MacroPage(QWidget):
         self._theme = theme
         self._changes: MacroChanges | None = None
         self._notes: MacroNotes | None = None
+        #: Board-stored names: an object with ``get(index)``, ``set(index, text)`` and
+        #: ``fit(text)``, the last trimming text to what the board can hold.
+        self._names = None
         self._keycodes: KeycodeSet | None = None
         self._current = 0
         self._slots: list[KeySlot] = []
 
         self.heading = Heading("Macros", theme, level=0)
+        self.intro = intro_label(
+            "A macro plays back a recorded sequence — key presses, typed text and "
+            "pauses — from a single key: M0 to M255, in the picker’s Macros tab. "
+            "The name is stored on the keyboard and the note only here; both are "
+            "there to help you find a macro again.",
+            theme,
+        )
         self.summary = QLabel()
         self.summary.setContentsMargins(int(theme["row.indent"]), 0, 16, 6)
 
@@ -89,6 +101,10 @@ class MacroPage(QWidget):
         self.list.setFixedWidth(190)
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.currentRowChanged.connect(self._select)
+
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Name, stored on the keyboard (16 bytes)")
+        self.name.textEdited.connect(self._name_edited)
 
         self.note = _GrowingNote()
         self.note.setPlaceholderText("Note — what this macro does. The first line shows in the list.")
@@ -121,6 +137,7 @@ class MacroPage(QWidget):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(6)
+        right.addWidget(self.name)
         right.addWidget(self.note)
         right.addLayout(add_row)
         right.addWidget(scroll, 1)
@@ -135,6 +152,7 @@ class MacroPage(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         column.addWidget(self.heading)
+        column.addWidget(self.intro)
         column.addWidget(self.summary)
         column.addLayout(split, 1)
 
@@ -143,14 +161,18 @@ class MacroPage(QWidget):
 
     def _restyle(self) -> None:
         self.summary.setStyleSheet(f"color: {self._theme.css('row.description.colour')};")
+        self.intro.setStyleSheet(f"color: {self._theme.css('window.text')};")
         self.note.fit()
 
     # -- data --------------------------------------------------------------------
 
-    def bind(self, changes: MacroChanges, keycodes: KeycodeSet, notes: MacroNotes) -> None:
+    def bind(
+        self, changes: MacroChanges, keycodes: KeycodeSet, notes: MacroNotes, names=None
+    ) -> None:
         self._changes = changes
         self._keycodes = keycodes
         self._notes = notes
+        self._names = names
         self._current = 0
         self.rebuild()
 
@@ -198,19 +220,41 @@ class MacroPage(QWidget):
             return
         macro = self._changes[index]
         note = self._notes.get(index) if self._notes is not None else ""
-        preview = headline(note) or macro.text_preview()
+        name = self._names.get(index) if self._names is not None else ""
+        preview = name or headline(note) or macro.text_preview()
         if not preview and not macro.is_empty:
             preview = f"{len(macro.actions)} actions"
-        marker = " •" if self._changes.is_changed(index) else ""
+        renamed = self._names is not None and self._names.is_changed(index)
+        marker = " •" if self._changes.is_changed(index) or renamed else ""
         item.setText(f"M{index}{marker}" + (f"   {preview}" if preview else ""))
         item.setToolTip(note)
 
     def _show_note(self) -> None:
+        name = self._names.get(self._current) if self._names is not None else ""
+        self.name.setEnabled(self._names is not None)
+        if self.name.text() != name:
+            blocked = self.name.blockSignals(True)
+            self.name.setText(name)
+            self.name.blockSignals(blocked)
         text = self._notes.get(self._current) if self._notes is not None else ""
         if self.note.toPlainText() != text:
             blocked = self.note.blockSignals(True)
             self.note.setPlainText(text)
             self.note.blockSignals(blocked)
+
+    def _name_edited(self, text: str) -> None:
+        if self._names is None:
+            return
+        fitted = self._names.fit(text)
+        if fitted != text:
+            # Over 16 bytes: keep what fits, and show that it was cut.
+            blocked = self.name.blockSignals(True)
+            position = min(self.name.cursorPosition(), len(fitted))
+            self.name.setText(fitted)
+            self.name.setCursorPosition(position)
+            self.name.blockSignals(blocked)
+        self._names.set(self._current, fitted.strip())
+        self._label_item(self._current)
 
     def _note_edited(self) -> None:
         if self._notes is None:

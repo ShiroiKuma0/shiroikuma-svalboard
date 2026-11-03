@@ -5,15 +5,20 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMenu, QWidget
 
 from ..theme import Theme
 from .house import themed_font
 
 
+#: Marks the layer the keyboard starts on.
+DEFAULT_MARK = "⌂ "
+
+
 class LayerButton(QLabel):
     clicked = pyqtSignal(int)
     renameRequested = pyqtSignal(int)
+    defaultRequested = pyqtSignal(int)
 
     def __init__(self, index: int, theme: Theme, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -23,18 +28,37 @@ class LayerButton(QLabel):
         self._used = True
         self._changed = False
         self._name = ""
+        self._default = False
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.customContextMenuRequested.connect(
-            lambda _pos: self.renameRequested.emit(self.index)
-        )
+        self.customContextMenuRequested.connect(self._menu)
         theme.changed.connect(self.restyle)
         self.restyle()
 
-    def set_state(self, *, active: bool, used: bool, changed: bool, name: str = "") -> None:
+    def set_state(
+        self, *, active: bool, used: bool, changed: bool, name: str = "", default: bool = False
+    ) -> None:
         self._active, self._used, self._changed, self._name = active, used, changed, name
+        self._default = default
+        self.setToolTip(
+            "The layer the keyboard starts on." if default else ""
+        )
         self.restyle()
+
+    def _menu(self, position) -> None:
+        menu = QMenu(self)
+        rename = menu.addAction("Rename…")
+        rename.triggered.connect(lambda: self.renameRequested.emit(self.index))
+        make_default = menu.addAction(
+            "The default layer" if self._default else "Make the default layer"
+        )
+        make_default.setEnabled(not self._default)
+        make_default.setToolTip(
+            "The keyboard starts on this layer, now and after it loses power."
+        )
+        make_default.triggered.connect(lambda: self.defaultRequested.emit(self.index))
+        menu.exec(self.mapToGlobal(position))
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802  (Qt naming)
         if event.button() == Qt.MouseButton.LeftButton:
@@ -43,7 +67,7 @@ class LayerButton(QLabel):
 
     def restyle(self) -> None:
         theme = self._theme
-        label = self._name or str(self.index)
+        label = (DEFAULT_MARK if self._default else "") + (self._name or str(self.index))
         # An edited layer is marked in the strip so a pending change on a layer you
         # are not looking at is still visible.
         self.setText(f"{label} •" if self._changed else label)
@@ -72,10 +96,11 @@ class LayerButton(QLabel):
 
 
 class LayerStrip(QWidget):
-    """Click to switch layer, right-click to rename it."""
+    """Click to switch layer; right-click to rename it or make it the default."""
 
     layerSelected = pyqtSignal(int)
     renameRequested = pyqtSignal(int)
+    defaultRequested = pyqtSignal(int)
 
     def __init__(self, theme: Theme, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -103,6 +128,7 @@ class LayerStrip(QWidget):
             button = LayerButton(index, self._theme)
             button.clicked.connect(self._on_click)
             button.renameRequested.connect(self.renameRequested)
+            button.defaultRequested.connect(self.defaultRequested)
             self._buttons.append(button)
             self._row.addWidget(button)
         self._row.addStretch(1)
@@ -124,6 +150,7 @@ class LayerStrip(QWidget):
         used: set[int],
         changed: set[int],
         names: dict[int, str] | None = None,
+        default: int | None = None,
     ) -> None:
         names = names or {}
         for button in self._buttons:
@@ -132,4 +159,5 @@ class LayerStrip(QWidget):
                 used=button.index in used,
                 changed=button.index in changed,
                 name=names.get(button.index, ""),
+                default=button.index == default,
             )
