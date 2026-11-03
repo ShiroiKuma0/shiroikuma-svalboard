@@ -188,10 +188,21 @@ class KeycodePicker(QWidget):
         # which it otherwise would not.
         self.search.installEventFilter(self)
 
+        # Both boxes size to what they hold and never give way to the search box:
+        # squeezed, they showed only the first few letters of their choice.
         self.category = QComboBox()
+        self.category.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.category.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.category.currentIndexChanged.connect(lambda _index: self._refresh())
 
         self.layout_box = QComboBox()
+        # One layout name runs to forty letters; the closed box shows a comfortable
+        # two dozen and the list opens as wide as the longest.
+        self.layout_box.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.layout_box.setMinimumContentsLength(24)
+        self.layout_box.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.layout_box.setToolTip(
             "Label keys by what they type on this computer's keyboard layout. "
             "Only the labels change; the keycodes written to the keyboard do not."
@@ -312,6 +323,7 @@ class KeycodePicker(QWidget):
         index = self.category.findText("basic")
         self.category.setCurrentIndex(index if index >= 0 else 0)
         self.category.blockSignals(blocked)
+        _fit_popup(self.category)
         self._refresh()
 
     def populate_layouts(self, current: str = "") -> None:
@@ -325,6 +337,7 @@ class KeycodePicker(QWidget):
         index = self.layout_box.findData(current)
         self.layout_box.setCurrentIndex(index if index >= 0 else 0)
         self.layout_box.blockSignals(blocked)
+        _fit_popup(self.layout_box)
 
     def _on_layout_changed(self, _index: int) -> None:
         self.layoutChanged.emit(str(self.layout_box.currentData() or ""))
@@ -582,3 +595,13 @@ class KeycodePicker(QWidget):
             button = KeycodeButton(info, self._theme, unit=unit)
             button.chosen.connect(self._on_chosen)
             self._grid.addWidget(button, position // columns, position % columns)
+
+
+def _fit_popup(combo: QComboBox) -> None:
+    """Open the box's list wide enough for its longest entry."""
+    view = combo.view()
+    widest = max(
+        (combo.fontMetrics().horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+        default=0,
+    )
+    view.setMinimumWidth(widest + 48)
