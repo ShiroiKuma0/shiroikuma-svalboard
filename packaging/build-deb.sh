@@ -35,14 +35,33 @@ fi
 # never reused. Zero-padded to three digits so the names sort in build order —
 # unpadded, +10 sorts before +3 and buries the newest build. dpkg still compares
 # digit runs numerically, so padding does not disturb upgrade ordering.
+#
+# The counter starts again at +000 when the version in pyproject.toml is raised:
+# build-release records the version the counter belongs to. Both files are tracked,
+# because they record what has been built.
 counter_file="$here/build-number"
-counter=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
-if [[ "${SVALBOARD_NO_BUMP:-}" != "1" ]]; then
-    printf '%s\n' "$counter" > "$counter_file"
-else
+release_file="$here/build-release"
+last_release="$(cat "$release_file" 2>/dev/null || true)"
+if [[ "${SVALBOARD_NO_BUMP:-}" == "1" ]]; then
     counter=$(cat "$counter_file")
+elif [[ "$release" != "$last_release" ]]; then
+    counter=0
+else
+    counter=$(( $(cat "$counter_file" 2>/dev/null || echo 0) + 1 ))
 fi
 version="$(printf '%s+%03d' "$release" "$counter")"
+
+# A build never overwrites an older artefact. Checked before the counter is written,
+# so a refused build takes no number.
+deb="$outdir/${package}_${version}_${architecture}.deb"
+if [[ -e "$deb" ]]; then
+    echo "$deb exists already; a build never overwrites an older one." >&2
+    exit 1
+fi
+if [[ "${SVALBOARD_NO_BUMP:-}" != "1" ]]; then
+    printf '%s\n' "$counter" > "$counter_file"
+    printf '%s\n' "$release" > "$release_file"
+fi
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -142,7 +161,6 @@ POSTRM
 chmod 0755 "$stage/DEBIAN/postrm"
 
 mkdir -p "$outdir"
-deb="$outdir/${package}_${version}_${architecture}.deb"
 fakeroot dpkg-deb --build --root-owner-group "$stage" "$deb" > /dev/null
 
 echo "$deb"
