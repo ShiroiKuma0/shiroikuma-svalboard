@@ -9,7 +9,7 @@
 It talks to the keyboard directly over `hidraw` — no browser, no WebHID, no Chrome window
 open on another machine just to move a key. Built for KDE Plasma on Wayland.
 
-**📥 Latest release: [`2.0.0+009`](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases/latest)** — [all releases »](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases)
+**📥 Latest release: [`2.0.0+010`](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases/latest)** — [all releases »](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases)
 
 </div>
 

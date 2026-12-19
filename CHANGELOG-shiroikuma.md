@@ -1,14 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2.0.0+010 — 2026-12-19
 
 ### 白い熊 Svalboard
+
+A packaging release: the program is the same as in 2.0.0+009.
 
 #### Packaging
 
 - The build counter starts again at `+000` when the version in `pyproject.toml` is raised;
   `packaging/build-release` records the version the counter belongs to.
 - `packaging/build-deb.sh` refuses to overwrite a package that exists already.
+- The git remote is named `origin` now, and the repository's own Claude skills are gone: sync,
+  commit and release follow the family's global ones.
 - This file was `CHANGELOG.md`; it is `CHANGELOG-shiroikuma.md` now, as in the rest of the family.
 
 ## 2.0.0+009 — 2026-11-03
