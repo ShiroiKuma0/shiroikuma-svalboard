@@ -1,11 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### 白い熊 Svalboard
+
+#### Packaging
+
+- The build counter starts again at `+000` when the version in `pyproject.toml` is raised;
+  `packaging/build-release` records the version the counter belongs to.
+- `packaging/build-deb.sh` refuses to overwrite a package that exists already.
+- This file was `CHANGELOG.md`; it is `CHANGELOG-shiroikuma.md` now, as in the rest of the family.
+
 ## 2.0.0+009 — 2026-11-03
+
+### 白い熊 Svalboard
 
 A major version: the board now runs Svalboard QMK, which is not Vial, and the program speaks
 only its protocol. A board still on Vial firmware needs 1.0.1+007.
 
-### Svalboard QMK firmware
+#### Svalboard QMK firmware
 
 The board was reflashed with Svalboard QMK, which is not Vial: a different USB serial, raw-HID
 usage page, report size and protocol, and a different numbering for its own keys. Version
@@ -31,7 +44,7 @@ Vial support is gone.
   the last one ends and written only as far as they reach, out of a 100 KB buffer.
 - Connecting reads the whole board in under a second.
 
-### New pages
+#### New pages
 
 - **Alternate repeat**: what the Alternate Repeat key sends after a given key, with the allowed
   modifiers and options.
@@ -43,14 +56,14 @@ Vial support is gone.
   Written with everything else, then saved once.
 - The entry pages list the slots in use and three spare ones instead of every empty slot.
 
-### Names on the board
+#### Names on the board
 
 - **Layer names are stored on the keyboard** (16 bytes of UTF-8 each) and written with the other
   changes; a longer name is trimmed without splitting a character, and the status bar says so.
 - **Macros have a name field**, stored on the keyboard, above the note that stays on this
   computer. The macro list shows the name, or the note's first line.
 
-### Backups
+#### Backups
 
 - **Macros in KeyBard `.kbi` files were silently dropped on load** — every one. KeyBard stores
   them as `{"mid": n, "actions": [...]}` objects and only bare action lists were read. Both
@@ -71,7 +84,7 @@ Vial support is gone.
 - **Export / Import** gains categories for alternate repeat, leaders, QMK settings, board settings
   and layer colours, and macro names.
 
-### Output Status
+#### Output Status
 
 - The new firmware **types** its status report as keystrokes rather than printing it to the
   console, so “Read” on the Svalboard page now opens a focused box for it to type into and
@@ -79,7 +92,7 @@ Vial support is gone.
   scroll, the mouse layer and its timeout, boost, hardware revision, scan timing, debounce, and the
   firmware's own warnings — as well as the old one.
 
-### Everything KeyBard offers
+#### Everything KeyBard offers
 
 Checked against Svalboard's KeyBard and its documentation, key by key and setting by setting.
 
@@ -107,7 +120,7 @@ Checked against Svalboard's KeyBard and its documentation, key by key and settin
   Hold is Drag Scroll, that Fix Drift recalibrates a TrackPoint, how the tri-layer keys pair.
 - Key positions are described by finger — "layer 3, left index centre" — not "cluster 1".
 
-### Firmware updates, from the app
+#### Firmware updates, from the app
 
 The Svalboard page's **Firmware** row says when a newer Svalboard QMK release is out, and
 **Update…** installs one — on both halves, over the USB cable, with no BOOTSEL mode and no
@@ -138,7 +151,7 @@ firmware ships (`keyboards/svalboard/tools/sval_update.py`).
 Checked on the board with a dry run — manifest, second manifest, ARM, the hashes compared, then
 ABORT without the chord — and in full against a simulated board.
 
-### The Svalboard docs, offline, in a Help tab
+#### The Svalboard docs, offline, in a Help tab
 
 - **A Help tab** (also F1) with the whole of docs.svalboard.com — quickstart, hardware care,
   cleaning and repairs, the build guide, firmware, Keybard and Vial — and the firmware's own
@@ -157,7 +170,7 @@ ABORT without the chord — and in full against a simulated board.
 - Nothing of the docs ships in the package — the site carries no licence to pass it on. The
   first **Download docs** fetches about 18 MB into “~/.local/share/shiroikuma-svalboard/docs/”.
 
-### Touchpad settings, and what each half has fitted
+#### Touchpad settings, and what each half has fitted
 
 - **A Touchpad section on Board settings**, on firmware that has it (v4.3.4 does): tap to
   click, two-finger tap to right-click, press and hold to drag with its hold time, the dead
@@ -169,7 +182,7 @@ ABORT without the chord — and in full against a simulated board.
   whether the computer has the pad as a touchpad. A half that finds nothing says how it
   searches and what to check; **Look again** reads the report anew after a replug.
 
-### Every key explains itself
+#### Every key explains itself
 
 - **A line under the search box says what the key under the pointer does** — on the board, in
   the picker, or in any page's key field — and, with the pointer elsewhere, what the key being
@@ -186,7 +199,7 @@ ABORT without the chord — and in full against a simulated board.
 - Search no longer offers layers the board does not have (`MO(16)`–`MO(31)` on a 16-layer
   board).
 
-### Fixed along the way
+#### Fixed along the way
 
 - **One QMK setting was always missing.** The firmware lists its settings 27 at a time and pads
   a full reply with `0xFFFF`; that padding was taken for the end of the list, so Per-key timing
@@ -202,14 +215,16 @@ ABORT without the chord — and in full against a simulated board.
   box and showed only the first few letters. The key-type box now fits its longest entry, the
   layout box shows two dozen letters, and both lists open as wide as their longest entry.
 
-### Diagnostics
+#### Diagnostics
 
 - `python3 -m svalboard.probe` speaks the new protocol and also reports the geometry, the client
   ID, storage warnings, and how much of every table and of the macro buffer is used.
 
 ## 1.0.1+007 — 2026-10-03
 
-### Macros have notes
+### 白い熊 Svalboard
+
+#### Macros have notes
 
 The keyboard stores a macro's actions and nothing else, so a macro that types U+201C used to show
 in the list as `201c` at best — what it was *for* had to be remembered.
@@ -227,7 +242,7 @@ in the list as `201c` at best — what it was *for* had to be remembered.
 - **Clearing a macro keeps its note.** The clear can be reverted until it is written; a deleted
   note could not be, so removing it stays a deliberate edit.
 
-### The printable sheet in the house colours
+#### The printable sheet in the house colours
 
 - **Printable layers… now writes the sheet in the theme's colours** — yellow on black by default,
   and following whatever the window, key, border and label colours have been set to — instead of
@@ -239,7 +254,9 @@ in the list as `201c` at best — what it was *for* had to be remembered.
 
 ## 1.0.1+005 — 2026-08-16
 
-### Composed keycodes are reachable at last
+### 白い熊 Svalboard
+
+#### Composed keycodes are reachable at last
 
 Fifty-two keycodes existed in the table but appeared in no tab: every layer-tap, every mod-tap
 and every modifier wrapper. Each is a *template* — `LT2(kc)`, `LGUI(kc)` — with a hole in it
@@ -254,7 +271,7 @@ where a basic keycode goes, and the tabs dropped anything with a hole. The only 
 - A template refuses what cannot fit inside it — a layer operation, a macro, a second template —
   and says so rather than composing something wrong.
 
-### Modifiers on a key already assigned
+#### Modifiers on a key already assigned
 
 - **Right-click → Modifiers** adds or removes Ctrl, Shift, Alt and Super on the key as it
   stands, with a switch for the right-hand side and "Remove all modifiers". Adding Super to `1`
@@ -266,7 +283,7 @@ where a basic keycode goes, and the tabs dropped anything with a hole. The only 
   now described from their bits (`RCtl+RSft+RAlt held down together with KC_1`) and tinted as
   what they are. The stored name stays hex, because that is what round-trips through a `.vil`.
 
-### Presentation
+#### Presentation
 
 - The keycode picker draws the held half of a composed keycode in a corner strip, as the board
   has always done. `LGUI(KC_1)` and a plain `1` were previously the same button to look at.
@@ -276,7 +293,7 @@ where a basic keycode goes, and the tabs dropped anything with a hole. The only 
   capitalised, and capitals used to herd them to the top of the list ahead of every other tab;
   they now take their alphabetical place. `basic` remains what the picker opens on.
 
-### The window opens at a size that fits
+#### The window opens at a size that fits
 
 - The window now sizes itself to the board the keyboard actually reports, so neither the board
   nor the picker opens scrolled, and no scrollbars appear at all where the screen allows it.
@@ -289,10 +306,12 @@ where a basic keycode goes, and the tabs dropped anything with a hole. The only 
 
 ## 1.0.0+003 — 2026-08-09
 
+### 白い熊 Svalboard
+
 The first release: a complete native configurator, built and verified against 白い熊's Svalboard
 throughout. Every capability below was exercised against the real hardware rather than assumed.
 
-### The keyboard
+#### The keyboard
 
 - Talks to the board directly over `hidraw`, with no browser and no WebHID. The raw-HID
   interface is found by usage page (`0xFF60`/`0x61`) rather than by device node, because the
@@ -304,7 +323,7 @@ throughout. Every capability below was exercised against the real hardware rathe
   sorting after it is silently ineffective.
 - `python3 -m svalboard.probe` — a read-only diagnostic that issues no command that writes.
 
-### Editing
+#### Editing
 
 - Keymap editor drawn from the keyboard's own KLE geometry, so the cluster shape is never
   hard-coded and a different firmware simply draws differently.
@@ -319,7 +338,7 @@ throughout. Every capability below was exercised against the real hardware rathe
   own xkb data — 99 layouts here rather than a hand-written dozen. Labels only: a keycode names a
   position, not a character.
 
-### Testing and files
+#### Testing and files
 
 - Key tester reading the switch matrix directly, so a key is tested whatever it is mapped to —
   and so it works on Wayland, where key events cannot be observed.
@@ -330,7 +349,7 @@ throughout. Every capability below was exercised against the real hardware rathe
 - `.vil` for Vial, and `keymap_all.h` for baking a layout into firmware.
 - Printable layer sheets — deliberately black on white, not the house style.
 
-### Appearance
+#### Appearance
 
 - The 白い熊 house style: black, `#FFFF00`, text-wide underlined headings, the 36/54/72/90 indent
   ladder, tight rows.
@@ -339,7 +358,7 @@ throughout. Every capability below was exercised against the real hardware rathe
 - Export / Import in the family's ZIP-of-JSON format, with the dismissal cascade and the
   red-when-unset directory.
 
-### Limited by firmware, not unfinished
+#### Limited by firmware, not unfinished
 
 - **Layer colours** need a vial-qmk build carrying the Svalboard `0xEE` extension. 白い熊's board
   runs `v24.10.24`, which predates it; every `0xEE` command is answered the way a junk command is.
