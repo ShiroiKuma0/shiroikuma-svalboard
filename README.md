@@ -9,7 +9,7 @@
 It talks to the keyboard directly over `hidraw` — no browser, no WebHID, no Chrome window
 open on another machine just to move a key. Built for KDE Plasma on Wayland.
 
-**📥 Latest release: [`2.0.0+010`](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases/latest)** — [all releases »](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases)
+**📥 Latest release: [`2.1.0+002`](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases/latest)** — [all releases »](https://github.com/ShiroiKuma0/shiroikuma-svalboard/releases)
 
 </div>
 
@@ -184,6 +184,24 @@ connected but refuses to open.
 
 To run from a checkout instead: `python3 -m svalboard.app`. To see what is attached and what it
 supports, without writing anything: `python3 -m svalboard.probe`.
+
+### When the keyboard misbehaves
+
+A key that seems held, a layer that will not go away — from another keyboard, in a terminal:
+
+```
+shiroikuma-svalboard status           # closed switches, layers, modifiers, right now
+shiroikuma-svalboard status --watch   # the same, printed again whenever it changes
+shiroikuma-svalboard status --legend  # what North, Pad, Knuckle … mean
+shiroikuma-svalboard base             # switch every layer off, back to the default layer
+```
+
+The package also installs two launchers, “Svalboard status” and “Svalboard reset”, for the
+application menu or the desktop; each runs its command in a terminal window.
+
+`status` only reads. `base` changes the layer state in the keyboard's memory and saves nothing.
+A key that is stuck down physically stays down: `status` names it in words — “Right index
+finger — North (pushed away from you)” — with what it types.
 
 Requires Python 3.12 and PyQt6, both present in Tuxedo OS and Ubuntu 24.04.
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.0+002 — 2026-12-28
+
+### 白い熊 Svalboard
+
+#### In the terminal
+
+- `shiroikuma-svalboard status` prints what the keyboard holds right now, in words: the layer
+  in use and the base layer, the modifiers the board holds, Caps Word and Caps Lock, and every
+  key that is held down — the hand and finger, the key of the cluster with the movement that
+  presses it (“Right index finger — North (pushed away from you)”, “Right thumb — Pad”), and
+  what it types on the layer it is read from. It only reads.
+- `--watch` keeps printing whenever something changes, with how long the previous state
+  lasted, so a key that stays down is seen at once. `--legend` explains the names of the keys
+  of a finger and a thumb cluster. `--matrix` adds each key's address in the firmware's matrix.
+- `shiroikuma-svalboard base` switches every layer off, back to the default layer, for when
+  a layer will not go away and the keyboard's own keys are the problem. Nothing is saved.
+- Both are typed on another keyboard and open no window.
+- Two launchers come with the package, “Svalboard status” and “Svalboard reset”, each with
+  its own icon: they run `status` and `base` in a terminal window that stays open until Enter
+  is pressed, so they can be put on the desktop and double-clicked when the keyboard
+  misbehaves.
+
 ## 2.0.0+010 — 2026-12-19
 
 ### 白い熊 Svalboard
