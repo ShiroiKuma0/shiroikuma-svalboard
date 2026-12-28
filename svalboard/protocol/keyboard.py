@@ -32,6 +32,7 @@ from .constants import FRAGMENT_NONE
 from .constants import (
     FEATURE2_DEFAULT_LAYER_SET,
     FEATURE_DEFAULT_LAYER_STATE,
+    FEATURE2_MODIFIER_STATE,
     IDENTITY_CHANNEL,
     IDENTITY_COMMIT,
     IDENTITY_INFO,
@@ -88,6 +89,26 @@ class Capacities:
     key_overrides: int = 0
     alt_repeat_keys: int = 0
     leaders: int = 0
+
+
+@dataclass
+class LayerState:
+    """The reply to LAYER_STATE_GET. A mask has one bit per layer."""
+
+    active: int = 0
+    #: ``None`` on firmware that does not report it.
+    default: int | None = None
+    #: Modifiers in HID order (bit 0 left Ctrl … bit 7 right GUI), held, one-shot
+    #: or locked; ``None`` on firmware that does not report them.
+    modifiers: int | None = None
+    caps_word: bool = False
+    caps_lock: bool = False
+
+    @property
+    def layers(self) -> list[int]:
+        """The layers keys are read from, highest first; layer 0 when none is on."""
+        mask = self.active | (self.default or 0)
+        return [bit for bit in range(31, -1, -1) if mask & (1 << bit)] or [0]
 
 
 @dataclass
@@ -691,6 +712,27 @@ class Keyboard:
         reply = self._sval(Sval.LAYER_STATE_GET)
         mask = struct.unpack_from("<I", reply, 5)[0]
         return mask.bit_length() - 1 if mask else 0
+
+    def read_layer_state(self, identity: Identity) -> LayerState:
+        """Which layers are on right now, and what the board holds beside them."""
+        reply = self._sval(Sval.LAYER_STATE_GET)
+        state = LayerState(active=struct.unpack_from("<I", reply, 1)[0])
+        if identity.features[0] & FEATURE_DEFAULT_LAYER_STATE:
+            state.default = struct.unpack_from("<I", reply, 5)[0]
+        if identity.features[1] & FEATURE2_MODIFIER_STATE:
+            state.modifiers = reply[9]
+            state.caps_word = bool(reply[10] & 0x01)
+            state.caps_lock = bool(reply[10] & 0x02)
+        return state
+
+    def clear_layers(self) -> None:
+        """Switch every layer off, leaving the default layer: what TO(default) does.
+
+        Nothing is saved — the layer state lives in memory only. A layer key that is
+        held at this moment turns its layer on again when it is next pressed, and a
+        switch that is stuck closed stays closed.
+        """
+        self._sval(Sval.LAYER_STATE_SET, struct.pack("<I", 0))
 
     def set_default_layer(self, layer: int) -> None:
         """Make ``layer`` the default now and after a restart, as PDF(layer) does."""

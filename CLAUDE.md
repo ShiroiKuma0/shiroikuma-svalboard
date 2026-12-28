@@ -111,6 +111,10 @@ back with `0xFF` where the command byte was.
   `shot-dark`; turns asides into one-cell tables (Qt draws borders only on tables). Raise
   `library.FORMAT` whenever the conversion changes. Tests use invented markup, never copied
   docs text.
+- **Terminal commands** (`svalboard/cli.py` is the entry point; `status` and `base` go to
+  `svalboard/status.py` without importing Qt). `status` reads the switch matrix and
+  `0x16` LAYER_STATE_GET — active mask, default mask (feature byte 1 bit 6), then modifiers
+  and a Caps Word / Caps Lock byte (feature byte 2 bit 2). `base` sends `0x17` with mask 0.
 - **Output Status types, it does not print.** `SV_OUTPUT_STATUS` calls `send_string`, so the
   report arrives as keystrokes in the focused window; the app catches it in a focused box.
 

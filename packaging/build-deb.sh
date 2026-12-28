@@ -88,7 +88,7 @@ cat > "$stage/usr/bin/$package" <<'LAUNCHER'
 # SPDX-License-Identifier: GPL-3.0-or-later
 import sys
 
-from svalboard.app import main
+from svalboard.cli import main
 
 sys.exit(main())
 LAUNCHER
@@ -98,6 +98,12 @@ chmod 0755 "$stage/usr/bin/$package"
 # rule sorting after it sets the tag too late to have any effect.
 install -m 0644 "$here/59-svalboard.rules" "$stage/usr/lib/udev/rules.d/"
 install -m 0644 "$here/$package.desktop" "$stage/usr/share/applications/"
+# The two terminal launchers: what the keyboard holds, and back to the base layer.
+for launcher in status reset; do
+    install -m 0644 "$here/$package-$launcher.desktop" "$stage/usr/share/applications/"
+    install -m 0644 "$root/resources/icons/$package-$launcher.svg" \
+        "$stage/usr/share/icons/hicolor/scalable/apps/"
+done
 install -m 0644 "$here/$package.metainfo.xml" "$stage/usr/share/metainfo/"
 install -m 0644 "$root/resources/icons/$package.svg" \
     "$stage/usr/share/icons/hicolor/scalable/apps/"

@@ -86,6 +86,8 @@ UPDATE_THIS_HAND = 0xFF
 FEATURE_DEFAULT_LAYER_STATE = 0x40
 #: GET_INFO second feature byte, bit 0: DEFAULT_LAYER_SET exists.
 FEATURE2_DEFAULT_LAYER_SET = 0x01
+#: GET_INFO second feature byte, bit 2: LAYER_STATE_GET also reports the modifiers.
+FEATURE2_MODIFIER_STATE = 0x04
 
 #: VIA custom value of layer 0's colour; layer ``n`` is this plus ``n``. Two bytes,
 #: hue then saturation — the brightness is not stored per layer.

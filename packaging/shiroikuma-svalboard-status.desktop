@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Svalboard status
+GenericName=What the keyboard holds
+Comment=Show the keys held down, the layer in use and the modifiers, in a terminal
+Exec=sh -c "shiroikuma-svalboard status; echo; echo Press Enter to close.; read _"
+Icon=shiroikuma-svalboard-status
+Terminal=true
+Categories=Utility;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Svalboard reset
+GenericName=Back to the base layer
+Comment=Switch every layer off, back to the default layer, and show the result in a terminal
+Exec=sh -c "shiroikuma-svalboard base; echo; echo Press Enter to close.; read _"
+Icon=shiroikuma-svalboard-reset
+Terminal=true
+Categories=Utility;
